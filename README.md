@@ -1,36 +1,49 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Tracebase
 
-## Getting Started
+A source-grounded, multi-tenant AI knowledge workspace built with **Next.js (App Router)**, **PostgreSQL + pgvector**, **Prisma**, and **Google Gemini**.
 
-First, run the development server:
+## Key Features
+
+- **Multi-Tenant Workspaces & RBAC**: Isolated workspaces with `OWNER`, `ADMIN`, `MEMBER`, and `VIEWER` roles, workspace rename/leave/delete controls, JWT `httpOnly` cookie sessions (`jose`), `bcryptjs` password hashing, and production secret validation.
+- **Document Ingestion, Preview & Download (PDF, Markdown, TXT)**: Automatic page-aware text extraction for PDFs (`unpdf`), paragraph/sentence-aware chunking (`1,000` chars / `160` overlap), safe inline preview/download, and pluggable storage adapter (`src/lib/storage.ts`).
+- **Scalable Hybrid RAG (`pgvector` + PostgreSQL FTS)**: 768-dimensional L2-normalized Gemini embeddings (`gemini-embedding-001`) indexed with a PostgreSQL **HNSW cosine index**, combined in parallel with PostgreSQL **GIN Full-Text Search** (`to_tsvector`) and conversational query rewriting for multi-turn follow-ups.
+- **Multi-Turn Cited Assistant**: Grounded responses powered by Gemini (`gemini-3.5-flash-lite`, configurable via `GEMINI_CHAT_MODEL` with automatic fallback), safe Markdown rendering with clickable inline `[1]`/`[2]` citations, optimistic messaging, auto-scroll, and persistent `Conversation`, `Message`, and `Citation` records.
+- **Security & Audit Trail**: Rate limiting on auth and query endpoints, HTTP security headers (`next.config.ts`), health check endpoint (`/api/health`), and chronological workspace audit logs (`workspace.*`, `document.*`, `knowledge.queried`, `member.*`).
+
+## Local Development
+
+### Requirements
+
+- Node.js 24+
+- Docker Desktop (for PostgreSQL 16 + `pgvector`)
+
+### Setup & Run
 
 ```bash
+npm install
+cp .env.example .env          # fill in DATABASE_URL, SESSION_SECRET (32+ chars), GEMINI_API_KEY
+docker compose up -d
+npx prisma migrate deploy
+npm run db:seed               # optional: seed demo accounts & sample docs
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The local PostgreSQL service exposes port `5432`. Its data is stored in Docker's managed volume (`tracebase_postgres_data`).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Useful Commands
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+docker compose down           # stop database, preserve data
+docker compose up -d          # start database
+npm run db:seed               # seed demo workspace (/app/acme-demo)
+npm run db:studio             # browse local database
+npm test                      # run unit tests
+npm run lint                  # run ESLint
+npm run build                 # verify production build
+```
 
-## Learn More
+### Health Check
 
-To learn more about Next.js, take a look at the following resources:
+`GET /api/health` verifies database connectivity and `pgvector` availability (`200 ok` / `503 degraded`).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Never commit `.env`; use `.env.example` as the deployment configuration template.

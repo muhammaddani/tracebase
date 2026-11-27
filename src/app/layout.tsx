@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Nexus Knowledge | Cited AI workspace",
-  description: "A secure, source-grounded AI knowledge workspace.",
+  title: "Tracebase | Cited AI Knowledge Workspace",
+  description: "A secure, source-grounded AI knowledge workspace with traceable citations.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

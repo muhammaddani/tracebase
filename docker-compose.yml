@@ -1,0 +1,23 @@
+services:
+  database:
+    image: pgvector/pgvector:pg16
+    container_name: tracebase-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tracebase
+      POSTGRES_PASSWORD: tracebase_dev_password
+      POSTGRES_DB: tracebase
+    ports:
+      - "5432:5432"
+    volumes:
+      - tracebase_postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-enable-pgvector.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tracebase -d tracebase"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  tracebase_postgres_data:
+    name: tracebase_postgres_data
