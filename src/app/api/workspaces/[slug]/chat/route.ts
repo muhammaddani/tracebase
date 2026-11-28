@@ -13,6 +13,8 @@ import { chatSchema } from "@/lib/validation";
 import { keywordSearch, semanticSearch } from "@/lib/vector-store";
 import { requireWorkspaceAccess } from "@/lib/workspace-access";
 
+export const maxDuration = 60;
+
 function formatCitations(results: RankedChunk[]) {
   return results.map((result) => ({
     chunkId: result.id,

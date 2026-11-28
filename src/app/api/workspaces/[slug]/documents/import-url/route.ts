@@ -10,6 +10,8 @@ import { importUrlSchema } from "@/lib/validation";
 import { embedDocumentChunks } from "@/lib/vector-store";
 import { requireWorkspaceAccess } from "@/lib/workspace-access";
 
+export const maxDuration = 60;
+
 export async function POST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const auth = await requireWorkspaceAccess(slug);

@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { embedDocumentChunks } from "@/lib/vector-store";
 import { requireWorkspaceAccess } from "@/lib/workspace-access";
 
+export const maxDuration = 60;
+
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ slug: string; id: string }> },

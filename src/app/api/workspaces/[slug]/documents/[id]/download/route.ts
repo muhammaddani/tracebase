@@ -23,22 +23,48 @@ export async function GET(
 
   const document = await prisma.document.findFirst({
     where: { id, workspaceId: access.workspace.id },
-    select: { id: true, title: true, sourceUrl: true, mimeType: true },
+    select: {
+      id: true,
+      title: true,
+      sourceUrl: true,
+      mimeType: true,
+      chunks: {
+        orderBy: { chunkIndex: "asc" },
+        select: { content: true, page: true },
+      },
+    },
   });
 
-  if (!document || !document.sourceUrl) {
-    return NextResponse.json({ error: "Document file not found." }, { status: 404 });
+  if (!document) {
+    return NextResponse.json({ error: "Document not found." }, { status: 404 });
   }
 
-  const buffer = await documentStorage.read(access.workspace.id, document.sourceUrl);
+  let buffer = document.sourceUrl
+    ? await documentStorage.read(access.workspace.id, document.sourceUrl)
+    : null;
+  let effectiveMime = document.mimeType;
+  let effectiveFilename = document.title;
+
+  // Fallback for ephemeral serverless hosts (e.g. Vercel) where local files do not persist across cold starts
+  if (!buffer && document.chunks.length > 0) {
+    const reconstructed = document.chunks
+      .map((chunk) => (chunk.page ? `[Page ${chunk.page}]\n${chunk.content}` : chunk.content))
+      .join("\n\n---\n\n");
+    buffer = Buffer.from(reconstructed, "utf8");
+    effectiveMime = "text/plain";
+    if (effectiveFilename.toLowerCase().endsWith(".pdf") || effectiveFilename.toLowerCase().endsWith(".docx")) {
+      effectiveFilename = `${effectiveFilename}.txt`;
+    }
+  }
+
   if (!buffer) {
     return NextResponse.json({ error: "Document file is missing on storage." }, { status: 404 });
   }
 
   const url = new URL(request.url);
   const wantsInline = url.searchParams.get("inline") === "1";
-  const normalizedMime = SAFE_INLINE_TYPES.has(document.mimeType)
-    ? document.mimeType
+  const normalizedMime = SAFE_INLINE_TYPES.has(effectiveMime)
+    ? effectiveMime
     : "application/octet-stream";
   const serveInline = wantsInline && SAFE_INLINE_TYPES.has(normalizedMime);
   const responseMime =
@@ -52,7 +78,7 @@ export async function GET(
     status: 200,
     headers: {
       "Content-Type": responseMime,
-      "Content-Disposition": contentDisposition(document.title, serveInline),
+      "Content-Disposition": contentDisposition(effectiveFilename, serveInline),
       "Content-Length": String(buffer.byteLength),
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, no-store",

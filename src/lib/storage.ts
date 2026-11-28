@@ -1,4 +1,5 @@
 import { mkdir, readFile, rm, unlink, writeFile } from "fs/promises";
+import os from "os";
 import path from "path";
 
 export interface DocumentStorage {
@@ -20,8 +21,11 @@ export class LocalDocumentStorage implements DocumentStorage {
   private readonly baseDir: string;
 
   constructor(baseDir?: string) {
-    const configuredDir =
-      baseDir || process.env.STORAGE_LOCAL_DIR?.trim() || path.join(process.cwd(), "storage", "documents");
+    const defaultDir =
+      process.env.VERCEL === "1"
+        ? path.join(os.tmpdir(), "tracebase-documents")
+        : path.join(process.cwd(), "storage", "documents");
+    const configuredDir = baseDir || process.env.STORAGE_LOCAL_DIR?.trim() || defaultDir;
     this.baseDir = path.resolve(/*turbopackIgnore: true*/ configuredDir);
   }
 

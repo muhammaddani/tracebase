@@ -10,6 +10,8 @@ import { documentStorage } from "@/lib/storage";
 import { requireWorkspaceAccess } from "@/lib/workspace-access";
 import { embedDocumentChunks, getDocumentEmbeddingCounts } from "@/lib/vector-store";
 
+export const maxDuration = 60;
+
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const ALLOWED_TYPES = new Set(["text/plain", "text/markdown", "application/pdf", DOCX_MIME]);

@@ -4,8 +4,9 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "prisma generate && next build",
     "start": "next start",
+    "postinstall": "prisma generate",
     "lint": "eslint",
     "test": "tsx --test src/lib/__tests__/core.test.ts",
     "test:integration": "tsx --env-file-if-exists=.env --test src/lib/__tests__/integration.test.ts",
