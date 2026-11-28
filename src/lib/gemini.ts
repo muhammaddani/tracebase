@@ -118,10 +118,10 @@ export async function rewriteFollowUpQuestion(question: string, history: ChatTur
   return question;
 }
 
-export async function createGroundedAnswer(
+function buildGroundedPayload(
   question: string,
   context: GroundedSource[],
-  history: ChatTurn[] = [],
+  history: ChatTurn[],
 ) {
   const sources = context
     .map((item, index) => {
@@ -145,6 +145,19 @@ export async function createGroundedAnswer(
   }));
 
   const userPrompt = `SOURCES:\n${sources}\n\nQUESTION:\n${question}`;
+  return {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [...recentHistory, { role: "user", parts: [{ text: userPrompt }] }],
+    generationConfig: { temperature: 0.15, maxOutputTokens: 1024 },
+  };
+}
+
+export async function createGroundedAnswer(
+  question: string,
+  context: GroundedSource[],
+  history: ChatTurn[] = [],
+) {
+  const payload = buildGroundedPayload(question, context, history);
   const candidateModels = [...new Set([chatModel(), ...FALLBACK_CHAT_MODELS])];
   let lastError: unknown = null;
 
@@ -152,11 +165,7 @@ export async function createGroundedAnswer(
     try {
       const result = (await geminiFetch(`models/${model}:generateContent`, {
         method: "POST",
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [...recentHistory, { role: "user", parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.15, maxOutputTokens: 1024 },
-        }),
+        body: JSON.stringify(payload),
       })) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
 
       const text = result.candidates?.[0]?.content?.parts
@@ -173,4 +182,80 @@ export async function createGroundedAnswer(
   }
 
   throw lastError instanceof Error ? lastError : new Error("Gemini returned no answer.");
+}
+
+export async function* streamGroundedAnswer(
+  question: string,
+  context: GroundedSource[],
+  history: ChatTurn[] = [],
+): AsyncGenerator<string> {
+  const key = apiKey();
+  if (!key) throw new Error("Gemini is not configured.");
+
+  const payload = buildGroundedPayload(question, context, history);
+  const candidateModels = [...new Set([chatModel(), ...FALLBACK_CHAT_MODELS])];
+  let lastError: unknown = null;
+
+  for (const model of candidateModels) {
+    let emittedAny = false;
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(45_000),
+        },
+      );
+
+      if (!response.ok || !response.body) {
+        const detail = await response.text().catch(() => "");
+        throw new Error(`Gemini stream failed (${response.status}): ${detail.slice(0, 300)}`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const rawJson = line.slice(5).trim();
+          if (!rawJson || rawJson === "[DONE]") continue;
+
+          try {
+            const parsed = JSON.parse(rawJson) as {
+              candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+            };
+            const delta = parsed.candidates?.[0]?.content?.parts
+              ?.filter((part) => !part.thought)
+              .map((part) => part.text ?? "")
+              .join("");
+
+            if (delta) {
+              emittedAny = true;
+              yield delta;
+            }
+          } catch {
+            // Ignore malformed SSE keepalive chunks
+          }
+        }
+      }
+
+      if (emittedAny) return;
+      lastError = new Error(`Gemini stream (${model}) produced no text.`);
+    } catch (error) {
+      if (emittedAny) throw error;
+      lastError = error;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error("Gemini stream returned no answer.");
 }

@@ -60,9 +60,30 @@ export async function semanticSearch(
   workspaceId: string,
   question: string,
   limit = 5,
+  documentIds?: string[],
 ): Promise<SemanticResult[]> {
   if (!isGeminiConfigured()) return [];
   const embedding = await createEmbedding(question, "RETRIEVAL_QUERY");
+  const scopedIds = documentIds?.length ? documentIds : null;
+
+  if (scopedIds) {
+    return prisma.$queryRawUnsafe<SemanticResult[]>(
+      `SELECT c.id, c.content, c.page, c."documentId", d.title, (c.embedding <=> $1::vector)::float8 AS distance
+       FROM "DocumentChunk" c
+       INNER JOIN "Document" d ON d.id = c."documentId"
+       WHERE d."workspaceId" = $2
+         AND d.status = 'READY'
+         AND d.id = ANY($4::text[])
+         AND c.embedding IS NOT NULL
+       ORDER BY c.embedding <=> $1::vector ASC
+       LIMIT $3`,
+      vectorLiteral(embedding),
+      workspaceId,
+      limit,
+      scopedIds,
+    );
+  }
+
   return prisma.$queryRawUnsafe<SemanticResult[]>(
     `SELECT c.id, c.content, c.page, c."documentId", d.title, (c.embedding <=> $1::vector)::float8 AS distance
      FROM "DocumentChunk" c
@@ -82,48 +103,91 @@ export async function keywordSearch(
   workspaceId: string,
   question: string,
   limit = 5,
+  documentIds?: string[],
 ): Promise<RankedChunk[]> {
   const ftsQuery = buildFtsQuery(question);
   if (!ftsQuery) return [];
+  const scopedIds = documentIds?.length ? documentIds : null;
 
-  const rows = await prisma.$queryRawUnsafe<
-    {
-      id: string;
-      content: string;
-      page: number | null;
-      documentId: string;
-      title: string;
-      score: number;
-    }[]
-  >(
-    `WITH q AS (
-       SELECT to_tsquery('simple', $2) AS query
-     )
-     SELECT
-       c.id,
-       c.content,
-       c.page,
-       c."documentId",
-       d.title,
-       (
-         ts_rank_cd(to_tsvector('simple', c.content), q.query) +
-         ts_rank_cd(to_tsvector('simple', d.title), q.query) * 1.5
-       )::float8 AS score
-     FROM "DocumentChunk" c
-     INNER JOIN "Document" d ON d.id = c."documentId"
-     CROSS JOIN q
-     WHERE d."workspaceId" = $1
-       AND d.status = 'READY'
-       AND (
-         to_tsvector('simple', c.content) @@ q.query
-         OR to_tsvector('simple', d.title) @@ q.query
-       )
-     ORDER BY score DESC
-     LIMIT $3`,
-    workspaceId,
-    ftsQuery,
-    limit,
-  );
+  const rows = scopedIds
+    ? await prisma.$queryRawUnsafe<
+        {
+          id: string;
+          content: string;
+          page: number | null;
+          documentId: string;
+          title: string;
+          score: number;
+        }[]
+      >(
+        `WITH q AS (
+           SELECT to_tsquery('simple', $2) AS query
+         )
+         SELECT
+           c.id,
+           c.content,
+           c.page,
+           c."documentId",
+           d.title,
+           (
+             ts_rank_cd(to_tsvector('simple', c.content), q.query) +
+             ts_rank_cd(to_tsvector('simple', d.title), q.query) * 1.5
+           )::float8 AS score
+         FROM "DocumentChunk" c
+         INNER JOIN "Document" d ON d.id = c."documentId"
+         CROSS JOIN q
+         WHERE d."workspaceId" = $1
+           AND d.status = 'READY'
+           AND d.id = ANY($4::text[])
+           AND (
+             to_tsvector('simple', c.content) @@ q.query
+             OR to_tsvector('simple', d.title) @@ q.query
+           )
+         ORDER BY score DESC
+         LIMIT $3`,
+        workspaceId,
+        ftsQuery,
+        limit,
+        scopedIds,
+      )
+    : await prisma.$queryRawUnsafe<
+        {
+          id: string;
+          content: string;
+          page: number | null;
+          documentId: string;
+          title: string;
+          score: number;
+        }[]
+      >(
+        `WITH q AS (
+           SELECT to_tsquery('simple', $2) AS query
+         )
+         SELECT
+           c.id,
+           c.content,
+           c.page,
+           c."documentId",
+           d.title,
+           (
+             ts_rank_cd(to_tsvector('simple', c.content), q.query) +
+             ts_rank_cd(to_tsvector('simple', d.title), q.query) * 1.5
+           )::float8 AS score
+         FROM "DocumentChunk" c
+         INNER JOIN "Document" d ON d.id = c."documentId"
+         CROSS JOIN q
+         WHERE d."workspaceId" = $1
+           AND d.status = 'READY'
+           AND (
+             to_tsvector('simple', c.content) @@ q.query
+             OR to_tsvector('simple', d.title) @@ q.query
+           )
+         ORDER BY score DESC
+         LIMIT $3`,
+        workspaceId,
+        ftsQuery,
+        limit,
+      );
 
   return rows.map((row) => ({
     id: row.id,

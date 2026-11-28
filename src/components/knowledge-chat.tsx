@@ -10,6 +10,7 @@ export type CitationItem = {
   page?: number | null;
   excerpt: string;
   score?: number;
+  matchType?: "semantic" | "keyword" | "hybrid";
 };
 
 export type ChatMessageItem = {
@@ -17,8 +18,10 @@ export type ChatMessageItem = {
   role: "USER" | "ASSISTANT";
   content: string;
   retrieval?: string;
+  rewrittenQuery?: string | null;
   citations: CitationItem[];
   optimistic?: boolean;
+  streaming?: boolean;
 };
 
 export type ConversationSummary = {
@@ -28,20 +31,60 @@ export type ConversationSummary = {
   messageCount: number;
 };
 
+export type ScopedDocOption = {
+  id: string;
+  title: string;
+};
+
 type KnowledgeChatProps = {
   slug: string;
   hasSources: boolean;
+  availableDocuments: ScopedDocOption[];
   initialConversations: ConversationSummary[];
 };
 
 const RETRIEVAL_LABELS: Record<string, string> = {
   hybrid: "Hybrid RAG",
   semantic: "Semantic RAG",
-  "keyword-fallback": "Keyword fallback",
+  "keyword-fallback": "Full-text search",
   "no-match": "No matching source",
 };
 
-export function KnowledgeChat({ slug, hasSources, initialConversations }: KnowledgeChatProps) {
+function formatMatchBadge(citation: CitationItem) {
+  const match = citation.matchType;
+  const pct =
+    typeof citation.score === "number" && Number.isFinite(citation.score)
+      ? Math.min(99, Math.max(1, Math.round(citation.score * 100)))
+      : null;
+
+  if (match === "hybrid") return pct ? `Hybrid · ${pct}% match` : "Hybrid match";
+  if (match === "semantic") return pct ? `Semantic · ${pct}% match` : "Semantic match";
+  if (match === "keyword") return "Full-text match";
+  return pct ? `${pct}% relevance` : null;
+}
+
+function buildConversationMarkdown(title: string, messages: ChatMessageItem[]) {
+  const lines: string[] = [`# ${title}`, "", `_Exported from Tracebase · ${new Date().toISOString()}_`, ""];
+  for (const msg of messages) {
+    lines.push(msg.role === "USER" ? "## Question" : "## Answer", "", msg.content, "");
+    if (msg.role === "ASSISTANT" && msg.citations.length) {
+      lines.push("### Citations", "");
+      msg.citations.forEach((cit, index) => {
+        const page = cit.page ? ` (p. ${cit.page})` : "";
+        lines.push(`- **[${index + 1}] ${cit.title}${page}**: ${cit.excerpt.replace(/\s+/g, " ").trim()}`);
+      });
+      lines.push("");
+    }
+  }
+  return lines.join("\n");
+}
+
+export function KnowledgeChat({
+  slug,
+  hasSources,
+  availableDocuments,
+  initialConversations,
+}: KnowledgeChatProps) {
   const [conversations, setConversations] = useState<ConversationSummary[]>(initialConversations);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
@@ -49,19 +92,56 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
     messageId: string;
     citation: CitationItem;
   } | null>(null);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [showScopePicker, setShowScopePicker] = useState(false);
   const [question, setQuestion] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [loadingConversation, setLoadingConversation] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const localIdSeqRef = useRef(0);
+
+  const activeDocIdSet = new Set(availableDocuments.map((d) => d.id));
+  const effectiveDocIds = selectedDocIds.filter((id) => activeDocIdSet.has(id));
 
   useEffect(() => {
     if (messages.length > 0 || pending) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     }
-  }, [messages.length, pending]);
+  }, [messages, pending]);
+
+  function toggleDocScope(docId: string) {
+    setSelectedDocIds((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId],
+    );
+  }
+
+  async function copyAnswer(msgId: string, content: string) {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId((curr) => (curr === msgId ? null : curr)), 1800);
+    } catch {
+      // Ignore clipboard API failure
+    }
+  }
+
+  function exportConversation() {
+    if (!messages.length) return;
+    const activeConv = conversations.find((c) => c.id === activeConversationId);
+    const title = activeConv?.title || messages[0]?.content.slice(0, 80) || "Tracebase Conversation";
+    const markdown = buildConversationMarkdown(title, messages);
+    const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${slug}-conversation.md`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function selectConversation(id: string) {
     if (id === activeConversationId) return;
@@ -125,65 +205,175 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
     const trimmed = question.trim();
     if (!trimmed || pending) return;
 
-    const tempUserId = `optimistic-user-${Date.now()}`;
-    const optimisticUser: ChatMessageItem = {
-      id: tempUserId,
-      role: "USER",
-      content: trimmed,
-      citations: [],
-      optimistic: true,
-    };
+    localIdSeqRef.current += 1;
+    const seq = localIdSeqRef.current;
+    const tempUserId = `optimistic-user-${seq}`;
+    const tempAssistantId = `streaming-assistant-${seq}`;
 
     setPending(true);
     setError(null);
     setQuestion("");
-    setMessages((prev) => [...prev, optimisticUser]);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: tempUserId,
+        role: "USER",
+        content: trimmed,
+        citations: [],
+        optimistic: true,
+      },
+      {
+        id: tempAssistantId,
+        role: "ASSISTANT",
+        content: "",
+        citations: [],
+        streaming: true,
+      },
+    ]);
 
     try {
       const response = await fetch(`/api/workspaces/${slug}/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
         body: JSON.stringify({
           question: trimmed,
+          stream: true,
           ...(activeConversationId ? { conversationId: activeConversationId } : {}),
+          ...(effectiveDocIds.length ? { documentIds: effectiveDocIds } : {}),
         }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? "Unable to search your sources.");
 
-      const userMessage: ChatMessageItem = {
-        id: data.userMessageId ?? `u-${Date.now()}`,
-        role: "USER",
-        content: trimmed,
-        citations: [],
-      };
-      const assistantMessage: ChatMessageItem = {
-        id: data.assistantMessageId ?? `a-${Date.now()}`,
-        role: "ASSISTANT",
-        content: data.answer,
-        retrieval: data.retrieval,
-        citations: data.citations ?? [],
-      };
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error ?? "Unable to search your sources.");
+      }
 
-      setMessages((prev) => [
-        ...prev.filter((item) => item.id !== tempUserId),
-        userMessage,
-        assistantMessage,
-      ]);
-      setActiveConversationId(data.conversationId);
+      if (contentType.includes("text/event-stream") && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let doneReceived = false;
 
-      setConversations((prev) => {
-        const existing = prev.find((c) => c.id === data.conversationId);
-        const updatedItem: ConversationSummary = {
-          id: data.conversationId,
-          title: data.title ?? trimmed.slice(0, 100),
-          updatedAt: new Date().toISOString(),
-          messageCount: (existing?.messageCount ?? 0) + 2,
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() ?? "";
+
+          for (const frame of frames) {
+            let eventName = "message";
+            let dataLine = "";
+            for (const line of frame.split(/\r?\n/)) {
+              if (line.startsWith("event:")) eventName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+            }
+            if (!dataLine) continue;
+            const payload = JSON.parse(dataLine);
+
+            if (eventName === "meta") {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === tempAssistantId
+                    ? {
+                        ...msg,
+                        retrieval: payload.retrieval,
+                        rewrittenQuery: payload.rewrittenQuery ?? null,
+                        citations: payload.citations ?? [],
+                      }
+                    : msg,
+                ),
+              );
+            } else if (eventName === "delta" && typeof payload.text === "string") {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === tempAssistantId
+                    ? { ...msg, content: msg.content + payload.text }
+                    : msg,
+                ),
+              );
+            } else if (eventName === "done") {
+              doneReceived = true;
+              const userMessage: ChatMessageItem = {
+                id: payload.userMessageId ?? `u-${seq}`,
+                role: "USER",
+                content: trimmed,
+                citations: [],
+              };
+              const assistantMessage: ChatMessageItem = {
+                id: payload.assistantMessageId ?? `a-${seq}`,
+                role: "ASSISTANT",
+                content: payload.answer,
+                retrieval: payload.retrieval,
+                rewrittenQuery: payload.rewrittenQuery ?? null,
+                citations: payload.citations ?? [],
+              };
+              setMessages((prev) => [
+                ...prev.filter((item) => item.id !== tempUserId && item.id !== tempAssistantId),
+                userMessage,
+                assistantMessage,
+              ]);
+              setActiveConversationId(payload.conversationId);
+              setConversations((prev) => {
+                const existing = prev.find((c) => c.id === payload.conversationId);
+                const updatedItem: ConversationSummary = {
+                  id: payload.conversationId,
+                  title: payload.title ?? trimmed.slice(0, 100),
+                  updatedAt: new Date().toISOString(),
+                  messageCount: (existing?.messageCount ?? 0) + 2,
+                };
+                return [updatedItem, ...prev.filter((c) => c.id !== payload.conversationId)];
+              });
+            } else if (eventName === "error") {
+              throw new Error(payload.error ?? "Streaming response failed.");
+            }
+          }
+        }
+
+        if (!doneReceived) {
+          throw new Error("Connection closed before answer completed.");
+        }
+      } else {
+        const data = await response.json();
+        const userMessage: ChatMessageItem = {
+          id: data.userMessageId ?? `u-${seq}`,
+          role: "USER",
+          content: trimmed,
+          citations: [],
         };
-        return [updatedItem, ...prev.filter((c) => c.id !== data.conversationId)];
-      });
+        const assistantMessage: ChatMessageItem = {
+          id: data.assistantMessageId ?? `a-${seq}`,
+          role: "ASSISTANT",
+          content: data.answer,
+          retrieval: data.retrieval,
+          rewrittenQuery: data.rewrittenQuery ?? null,
+          citations: data.citations ?? [],
+        };
+        setMessages((prev) => [
+          ...prev.filter((item) => item.id !== tempUserId && item.id !== tempAssistantId),
+          userMessage,
+          assistantMessage,
+        ]);
+        setActiveConversationId(data.conversationId);
+        setConversations((prev) => {
+          const existing = prev.find((c) => c.id === data.conversationId);
+          const updatedItem: ConversationSummary = {
+            id: data.conversationId,
+            title: data.title ?? trimmed.slice(0, 100),
+            updatedAt: new Date().toISOString(),
+            messageCount: (existing?.messageCount ?? 0) + 2,
+          };
+          return [updatedItem, ...prev.filter((c) => c.id !== data.conversationId)];
+        });
+      }
     } catch (caught) {
-      setMessages((prev) => prev.filter((item) => item.id !== tempUserId));
+      setMessages((prev) =>
+        prev.filter((item) => item.id !== tempUserId && item.id !== tempAssistantId),
+      );
       setQuestion(trimmed);
       setError(caught instanceof Error ? caught.message : "Unable to search your sources.");
     } finally {
@@ -271,7 +461,7 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
       </aside>
 
       {/* Main chat area */}
-      <div className="flex min-h-[540px] max-h-[760px] flex-col rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+      <div className="flex min-h-[540px] max-h-[780px] flex-col rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.14em] text-indigo-600">
@@ -279,15 +469,26 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
             </p>
             <h2 className="mt-1 text-lg font-bold text-slate-900">Ask your trusted sources</h2>
           </div>
-          <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
-            Source-grounded · Multi-turn
-          </span>
+          <div className="flex items-center gap-2">
+            {messages.length > 0 && !pending && (
+              <button
+                type="button"
+                onClick={exportConversation}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+              >
+                Export .md
+              </button>
+            )}
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
+              Streaming · Cited
+            </span>
+          </div>
         </div>
 
         {!hasSources && (
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            Upload a PDF, TXT, or Markdown document in the <strong>Sources</strong> tab first to
-            enable source-grounded answers.
+            Upload a PDF, DOCX, TXT, Markdown file, or import a URL in the <strong>Sources</strong>{" "}
+            tab first to enable source-grounded answers.
           </div>
         )}
 
@@ -304,8 +505,8 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
                 Ready to answer from your workspace documents
               </p>
               <p className="mt-1.5 max-w-md text-sm text-slate-500">
-                Every response is retrieved via hybrid semantic + full-text search and linked back
-                to verifiable citations.
+                Every response streams live via hybrid pgvector + PostgreSQL full-text search and
+                links back to verifiable source excerpts.
               </p>
             </div>
           ) : (
@@ -325,23 +526,62 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
                     </div>
                   ) : (
                     <article className="w-full rounded-2xl rounded-bl-md border border-indigo-100 bg-indigo-50/40 p-4 sm:p-5">
-                      {msg.retrieval && (
-                        <div className="mb-2.5 flex items-center gap-2">
-                          <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 shadow-xs">
-                            {RETRIEVAL_LABELS[msg.retrieval] ?? msg.retrieval}
-                          </span>
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {msg.retrieval && (
+                            <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 shadow-xs">
+                              {RETRIEVAL_LABELS[msg.retrieval] ?? msg.retrieval}
+                            </span>
+                          )}
+                          {msg.rewrittenQuery && (
+                            <span
+                              title={`Follow-up rewritten for search: ${msg.rewrittenQuery}`}
+                              className="max-w-xs truncate rounded-full bg-indigo-100/80 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800"
+                            >
+                              Searched: “{msg.rewrittenQuery}”
+                            </span>
+                          )}
+                        </div>
+
+                        {!msg.streaming && msg.content && (
+                          <button
+                            type="button"
+                            onClick={() => copyAnswer(msg.id, msg.content)}
+                            className="rounded-md px-2 py-0.5 text-[11px] font-semibold text-slate-500 transition hover:bg-white hover:text-indigo-700"
+                          >
+                            {copiedMsgId === msg.id ? "Copied ✓" : "Copy"}
+                          </button>
+                        )}
+                      </div>
+
+                      {msg.streaming && !msg.content ? (
+                        <div className="space-y-2.5" role="status" aria-live="polite">
+                          <div className="flex items-center gap-2 text-sm font-medium text-indigo-700">
+                            <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-indigo-600" />
+                            Searching workspace sources &amp; streaming answer…
+                          </div>
+                          <div className="h-3 w-3/4 animate-pulse rounded bg-indigo-100/80" />
+                          <div className="h-3 w-1/2 animate-pulse rounded bg-indigo-100/80" />
+                        </div>
+                      ) : (
+                        <div>
+                          <MarkdownContent
+                            content={msg.content}
+                            citationCount={msg.citations.length}
+                            onSelectCitation={(idx) => {
+                              const citation = msg.citations[idx];
+                              if (!citation) return;
+                              setSelectedCitation({ messageId: msg.id, citation });
+                            }}
+                          />
+                          {msg.streaming && (
+                            <span
+                              aria-hidden
+                              className="ml-1 inline-block h-3.5 w-1.5 animate-pulse bg-indigo-600 align-middle"
+                            />
+                          )}
                         </div>
                       )}
-
-                      <MarkdownContent
-                        content={msg.content}
-                        citationCount={msg.citations.length}
-                        onSelectCitation={(idx) => {
-                          const citation = msg.citations[idx];
-                          if (!citation) return;
-                          setSelectedCitation({ messageId: msg.id, citation });
-                        }}
-                      />
 
                       {msg.citations.length > 0 && (
                         <div className="mt-4 border-t border-indigo-100 pt-3.5">
@@ -378,12 +618,19 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
                           {selectedCitation?.messageId === msg.id && (
                             <div className="mt-3 rounded-xl border border-indigo-200 bg-white p-3.5 text-xs leading-6 text-slate-700">
                               <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
-                                <span>
-                                  {selectedCitation.citation.title}
-                                  {selectedCitation.citation.page
-                                    ? ` · Page ${selectedCitation.citation.page}`
-                                    : ""}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span>
+                                    {selectedCitation.citation.title}
+                                    {selectedCitation.citation.page
+                                      ? ` · Page ${selectedCitation.citation.page}`
+                                      : ""}
+                                  </span>
+                                  {formatMatchBadge(selectedCitation.citation) && (
+                                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                      {formatMatchBadge(selectedCitation.citation)}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="flex items-center gap-3">
                                   <a
                                     href={`/api/workspaces/${slug}/documents/${selectedCitation.citation.documentId}/download?inline=1`}
@@ -413,21 +660,6 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
                   )}
                 </div>
               ))}
-
-              {pending && (
-                <div className="flex justify-start" role="status" aria-live="polite">
-                  <div className="w-full rounded-2xl rounded-bl-md border border-indigo-100 bg-indigo-50/40 p-4 sm:p-5">
-                    <div className="flex items-center gap-2.5 text-sm font-medium text-indigo-700">
-                      <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-indigo-600" />
-                      Searching workspace sources &amp; drafting cited answer…
-                    </div>
-                    <div className="mt-3 space-y-2">
-                      <div className="h-3 w-3/4 animate-pulse rounded bg-indigo-100/80" />
-                      <div className="h-3 w-1/2 animate-pulse rounded bg-indigo-100/80" />
-                    </div>
-                  </div>
-                </div>
-              )}
               <div ref={bottomRef} />
             </>
           )}
@@ -439,8 +671,61 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
           </p>
         )}
 
+        {/* Document-scoped retrieval filter */}
+        {availableDocuments.length > 0 && (
+          <div className="mt-4 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowScopePicker((prev) => !prev)}
+                className="text-xs font-semibold text-slate-600 transition hover:text-indigo-600"
+              >
+                Scope:{" "}
+                <span className="text-indigo-700">
+                  {effectiveDocIds.length === 0
+                    ? `All sources (${availableDocuments.length})`
+                    : `${effectiveDocIds.length} of ${availableDocuments.length} selected`}
+                </span>{" "}
+                <span aria-hidden>{showScopePicker ? "▴" : "▾"}</span>
+              </button>
+              {effectiveDocIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDocIds([])}
+                  className="text-xs font-medium text-slate-400 hover:text-slate-600"
+                >
+                  Reset to all
+                </button>
+              )}
+            </div>
+
+            {showScopePicker && (
+              <div className="mt-2.5 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                {availableDocuments.map((doc) => {
+                  const selected = effectiveDocIds.includes(doc.id);
+                  return (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      onClick={() => toggleDocScope(doc.id)}
+                      className={`max-w-[220px] truncate rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                        selected
+                          ? "border-indigo-600 bg-indigo-600 text-white"
+                          : "border-slate-200 bg-slate-50 text-slate-600 hover:border-indigo-300 hover:text-indigo-700"
+                      }`}
+                    >
+                      {selected ? "✓ " : ""}
+                      {doc.title}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Question input */}
-        <form onSubmit={ask} className="mt-5 flex gap-2.5 border-t border-slate-100 pt-4">
+        <form onSubmit={ask} className="mt-3 flex gap-2.5">
           <input
             disabled={!hasSources || pending}
             value={question}
@@ -450,7 +735,9 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
             placeholder={
               activeConversationId
                 ? "Ask a follow-up question…"
-                : "Ask a question about your documents…"
+                : effectiveDocIds.length > 0
+                  ? `Ask across ${effectiveDocIds.length} selected source(s)…`
+                  : "Ask a question about your documents…"
             }
             className="min-w-0 flex-1 rounded-xl border border-slate-300 px-4 py-3 text-sm outline-none ring-indigo-200 focus:border-indigo-400 focus:ring-4 disabled:bg-slate-100"
           />
@@ -458,7 +745,7 @@ export function KnowledgeChat({ slug, hasSources, initialConversations }: Knowle
             disabled={!hasSources || pending || question.trim().length < 3}
             className="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {pending ? "Thinking…" : "Ask"}
+            {pending ? "Streaming…" : "Ask"}
           </button>
         </form>
       </div>

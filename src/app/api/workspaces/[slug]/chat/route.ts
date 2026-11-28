@@ -3,6 +3,7 @@ import {
   createGroundedAnswer,
   isGeminiConfigured,
   rewriteFollowUpQuestion,
+  streamGroundedAnswer,
   type ChatTurn,
 } from "@/lib/gemini";
 import { prisma } from "@/lib/prisma";
@@ -11,6 +12,18 @@ import { groundedResponse, mergeHybridResults, type RankedChunk } from "@/lib/re
 import { chatSchema } from "@/lib/validation";
 import { keywordSearch, semanticSearch } from "@/lib/vector-store";
 import { requireWorkspaceAccess } from "@/lib/workspace-access";
+
+function formatCitations(results: RankedChunk[]) {
+  return results.map((result) => ({
+    chunkId: result.id,
+    documentId: result.document.id,
+    title: result.document.title,
+    page: result.page ?? null,
+    excerpt: result.content.slice(0, 420),
+    score: Number(result.score.toFixed(3)),
+    matchType: result.matchType ?? "keyword",
+  }));
+}
 
 export async function POST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -36,7 +49,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
       { status: 400 },
     );
   }
-  const { question, conversationId: requestedConversationId } = parsed.data;
+  const {
+    question,
+    conversationId: requestedConversationId,
+    documentIds,
+    stream: streamFlag,
+  } = parsed.data;
+  const wantsStream =
+    Boolean(streamFlag) || (request.headers.get("accept") ?? "").includes("text/event-stream");
+  const scopedDocIds = documentIds?.length ? [...new Set(documentIds)] : undefined;
 
   let existingHistory: ChatTurn[] = [];
   let activeConversationId: string | null = null;
@@ -75,14 +96,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     existingHistory.length > 0 && isGeminiConfigured()
       ? await rewriteFollowUpQuestion(question, existingHistory)
       : question;
+  const rewrittenQuery = searchQuery !== question ? searchQuery : null;
 
   const [keywordResults, vectorOutcome] = await Promise.all([
-    keywordSearch(access.workspace.id, searchQuery, 5).catch((error) => {
+    keywordSearch(access.workspace.id, searchQuery, 5, scopedDocIds).catch((error) => {
       console.error("PostgreSQL FTS keyword search failed", error);
       return [] as RankedChunk[];
     }),
     isGeminiConfigured()
-      ? semanticSearch(access.workspace.id, searchQuery, 6)
+      ? semanticSearch(access.workspace.id, searchQuery, 6, scopedDocIds)
           .then((items) => ({ ok: true as const, items }))
           .catch((error) => {
             console.error("Semantic retrieval failed; using keyword fallback", error);
@@ -95,7 +117,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   let retrievalMode: "hybrid" | "semantic" | "keyword-fallback" | "no-match" = keywordResults.length
     ? "keyword-fallback"
     : "no-match";
-  let answer = groundedResponse(question, results);
 
   if (isGeminiConfigured()) {
     if (vectorOutcome.ok) {
@@ -118,97 +139,158 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
       results = keywordResults;
       retrievalMode = keywordResults.length ? "keyword-fallback" : "no-match";
     }
-
-    if (results.length) {
-      try {
-        answer = await createGroundedAnswer(
-          question,
-          results.map((result) => ({
-            title: result.document.title,
-            page: result.page,
-            content: result.content,
-          })),
-          existingHistory,
-        );
-      } catch (error) {
-        console.error("Gemini answer generation failed; using grounded excerpt fallback", error);
-        answer = groundedResponse(question, results);
-      }
-    } else {
-      answer = groundedResponse(question, []);
-    }
   }
 
-  const saved = await prisma.$transaction(async (tx) => {
-    const conversation = activeConversationId
-      ? await tx.conversation.update({
-          where: { id: activeConversationId },
-          data: { updatedAt: new Date() },
-        })
-      : await tx.conversation.create({
-          data: {
-            workspaceId: access.workspace.id,
-            userId: access.userId,
-            title: activeTitle,
-          },
-        });
+  const citations = formatCitations(results);
 
-    const userMsg = await tx.message.create({
-      data: { conversationId: conversation.id, role: "USER", content: question },
-    });
-    const assistantMsg = await tx.message.create({
-      data: { conversationId: conversation.id, role: "ASSISTANT", content: answer },
-    });
+  async function persistTurn(finalAnswer: string) {
+    return prisma.$transaction(async (tx) => {
+      const conversation = activeConversationId
+        ? await tx.conversation.update({
+            where: { id: activeConversationId },
+            data: { updatedAt: new Date() },
+          })
+        : await tx.conversation.create({
+            data: {
+              workspaceId: access.workspace.id,
+              userId: access.userId,
+              title: activeTitle,
+            },
+          });
 
-    if (results.length) {
-      await tx.citation.createMany({
-        data: results.map((result) => ({
-          messageId: assistantMsg.id,
-          documentChunkId: result.id,
-        })),
-        skipDuplicates: true,
+      const userMsg = await tx.message.create({
+        data: { conversationId: conversation.id, role: "USER", content: question },
       });
-    }
+      const assistantMsg = await tx.message.create({
+        data: { conversationId: conversation.id, role: "ASSISTANT", content: finalAnswer },
+      });
 
-    await tx.auditEvent.create({
-      data: {
-        workspaceId: access.workspace.id,
-        actorId: access.userId,
-        action: "knowledge.queried",
-        entityType: "conversation",
-        entityId: conversation.id,
-        metadata: {
-          citationCount: results.length,
-          retrieval: retrievalMode,
-          followUp: Boolean(activeConversationId),
-          queryRewritten: searchQuery !== question,
+      if (results.length) {
+        await tx.citation.createMany({
+          data: results.map((result) => ({
+            messageId: assistantMsg.id,
+            documentChunkId: result.id,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      await tx.auditEvent.create({
+        data: {
+          workspaceId: access.workspace.id,
+          actorId: access.userId,
+          action: "knowledge.queried",
+          entityType: "conversation",
+          entityId: conversation.id,
+          metadata: {
+            citationCount: results.length,
+            retrieval: retrievalMode,
+            followUp: Boolean(activeConversationId),
+            queryRewritten: Boolean(rewrittenQuery),
+            scopedDocuments: scopedDocIds?.length ?? 0,
+          },
         },
+      });
+
+      return {
+        conversationId: conversation.id,
+        title: conversation.title ?? activeTitle,
+        userMessageId: userMsg.id,
+        assistantMessageId: assistantMsg.id,
+      };
+    });
+  }
+
+  if (wantsStream) {
+    const encoder = new TextEncoder();
+    const sse = new ReadableStream({
+      async start(controller) {
+        const send = (event: string, data: unknown) => {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        };
+
+        try {
+          send("meta", { retrieval: retrievalMode, rewrittenQuery, citations });
+
+          let streamedAnswer = "";
+          if (isGeminiConfigured() && results.length > 0) {
+            try {
+              for await (const delta of streamGroundedAnswer(
+                question,
+                results.map((result) => ({
+                  title: result.document.title,
+                  page: result.page,
+                  content: result.content,
+                })),
+                existingHistory,
+              )) {
+                streamedAnswer += delta;
+                send("delta", { text: delta });
+              }
+            } catch (error) {
+              console.error("Gemini stream failed; falling back to grounded excerpt", error);
+              if (!streamedAnswer.trim()) {
+                streamedAnswer = groundedResponse(question, results);
+                send("delta", { text: streamedAnswer });
+              }
+            }
+          } else {
+            streamedAnswer = groundedResponse(question, results);
+            send("delta", { text: streamedAnswer });
+          }
+
+          const finalAnswer = streamedAnswer.trim() || groundedResponse(question, results);
+          const saved = await persistTurn(finalAnswer);
+          send("done", {
+            ...saved,
+            answer: finalAnswer,
+            retrieval: retrievalMode,
+            rewrittenQuery,
+            citations,
+          });
+        } catch (error) {
+          console.error("SSE chat stream error", error);
+          send("error", { error: "Unable to complete response stream." });
+        } finally {
+          controller.close();
+        }
       },
     });
 
-    return {
-      conversationId: conversation.id,
-      title: conversation.title ?? activeTitle,
-      userMessageId: userMsg.id,
-      assistantMessageId: assistantMsg.id,
-      createdAt: assistantMsg.createdAt,
-    };
-  });
+    return new Response(sse, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      },
+    });
+  }
 
+  let answer = groundedResponse(question, results);
+  if (isGeminiConfigured() && results.length) {
+    try {
+      answer = await createGroundedAnswer(
+        question,
+        results.map((result) => ({
+          title: result.document.title,
+          page: result.page,
+          content: result.content,
+        })),
+        existingHistory,
+      );
+    } catch (error) {
+      console.error("Gemini answer generation failed; using grounded excerpt fallback", error);
+      answer = groundedResponse(question, results);
+    }
+  }
+
+  const saved = await persistTurn(answer);
   return NextResponse.json({
-    conversationId: saved.conversationId,
-    title: saved.title,
-    userMessageId: saved.userMessageId,
-    assistantMessageId: saved.assistantMessageId,
+    ...saved,
     answer,
     retrieval: retrievalMode,
-    citations: results.map((result) => ({
-      chunkId: result.id,
-      documentId: result.document.id,
-      title: result.document.title,
-      page: result.page ?? null,
-      excerpt: result.content.slice(0, 420),
-      score: Number(result.score.toFixed(3)),
-    })),
+    rewrittenQuery,
+    citations,
   });
 }

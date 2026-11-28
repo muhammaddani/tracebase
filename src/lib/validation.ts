@@ -19,6 +19,16 @@ export const workspaceSchema = z.object({
 export const chatSchema = z.object({
   question: z.string().trim().min(3).max(2000),
   conversationId: z.string().trim().min(1).max(64).optional(),
+  documentIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+  stream: z.boolean().optional(),
+});
+
+export const importUrlSchema = z.object({
+  url: z.string().trim().url().max(2048),
+});
+
+export const demoLoginSchema = z.object({
+  persona: z.enum(["owner", "viewer"]).default("owner"),
 });
 
 export const assignableRoles = ["ADMIN", "MEMBER", "VIEWER"] as const;

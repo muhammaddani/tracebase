@@ -27,28 +27,30 @@ enum MessageRole {
 }
 
 model User {
-  id            String         @id @default(cuid())
-  email         String         @unique
+  id            String            @id @default(cuid())
+  email         String            @unique
   name          String?
   passwordHash  String
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
   memberships   Membership[]
-  documents     Document[]     @relation("DocumentUploader")
+  documents     Document[]        @relation("DocumentUploader")
   conversations Conversation[]
-  auditEvents   AuditEvent[]   @relation("AuditActor")
+  auditEvents   AuditEvent[]      @relation("AuditActor")
+  invitesSent   WorkspaceInvite[] @relation("InviteCreator")
 }
 
 model Workspace {
-  id            String         @id @default(cuid())
+  id            String            @id @default(cuid())
   name          String
-  slug          String         @unique
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  slug          String            @unique
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
   memberships   Membership[]
   documents     Document[]
   conversations Conversation[]
   auditEvents   AuditEvent[]
+  invites       WorkspaceInvite[]
 }
 
 model Membership {
@@ -143,4 +145,20 @@ model AuditEvent {
   actor       User?     @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, createdAt])
+}
+
+model WorkspaceInvite {
+  id          String        @id @default(cuid())
+  workspaceId String
+  email       String
+  role        WorkspaceRole @default(MEMBER)
+  tokenHash   String        @unique
+  invitedById String
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  createdAt   DateTime      @default(now())
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invitedBy   User          @relation("InviteCreator", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, email])
 }

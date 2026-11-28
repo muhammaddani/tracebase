@@ -25,8 +25,9 @@ export default async function WorkspacePage({ params }: { params: Promise<{ slug
 
   const { access } = result;
   const allowAudit = canViewAuditLogs(access.role);
+  const allowManage = canManageWorkspace(access.role);
 
-  const [documents, conversations, members, auditEvents] = await Promise.all([
+  const [documents, conversations, members, auditEvents, invites] = await Promise.all([
     prisma.document.findMany({
       where: { workspaceId: access.workspace.id },
       include: {
@@ -70,6 +71,23 @@ export default async function WorkspacePage({ params }: { params: Promise<{ slug
           },
           orderBy: { createdAt: "desc" },
           take: 50,
+        })
+      : Promise.resolve([]),
+    allowManage
+      ? prisma.workspaceInvite.findMany({
+          where: {
+            workspaceId: access.workspace.id,
+            acceptedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+          select: {
+            id: true,
+            email: true,
+            role: true,
+            expiresAt: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: "desc" },
         })
       : Promise.resolve([]),
   ]);
@@ -133,6 +151,13 @@ export default async function WorkspacePage({ params }: { params: Promise<{ slug
             role: m.role,
             createdAt: m.createdAt.toISOString(),
             user: m.user,
+          }))}
+          initialInvites={invites.map((inv) => ({
+            id: inv.id,
+            email: inv.email,
+            role: inv.role,
+            expiresAt: inv.expiresAt.toISOString(),
+            createdAt: inv.createdAt.toISOString(),
           }))}
           initialAuditEvents={auditEvents.map((ev) => ({
             id: ev.id,

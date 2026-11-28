@@ -27,6 +27,14 @@ export type WorkspaceMemberItem = {
   user: { id: string; name: string | null; email: string };
 };
 
+export type WorkspaceInviteItem = {
+  id: string;
+  email: string;
+  role: WorkspaceRole;
+  expiresAt: string;
+  createdAt: string;
+};
+
 export type AuditEventItem = {
   id: string;
   action: string;
@@ -51,6 +59,7 @@ type WorkspaceShellProps = {
   initialDocuments: WorkspaceDocumentItem[];
   initialConversations: ConversationSummary[];
   initialMembers: WorkspaceMemberItem[];
+  initialInvites: WorkspaceInviteItem[];
   initialAuditEvents: AuditEventItem[];
 };
 
@@ -83,6 +92,7 @@ export function WorkspaceShell({
   initialDocuments,
   initialConversations,
   initialMembers,
+  initialInvites,
   initialAuditEvents,
 }: WorkspaceShellProps) {
   const router = useRouter();
@@ -90,6 +100,7 @@ export function WorkspaceShell({
   const [currentName, setCurrentName] = useState(workspaceName);
   const [documents, setDocuments] = useState<WorkspaceDocumentItem[]>(initialDocuments);
   const [members, setMembers] = useState<WorkspaceMemberItem[]>(initialMembers);
+  const [invites, setInvites] = useState<WorkspaceInviteItem[]>(initialInvites);
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>(initialAuditEvents);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
@@ -103,6 +114,9 @@ export function WorkspaceShell({
     text: string;
   } | null>(null);
   const [inviting, setInviting] = useState(false);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const [confirmRemoveMemberId, setConfirmRemoveMemberId] = useState<string | null>(null);
 
   // Workspace settings state (rename / leave / delete)
@@ -256,6 +270,79 @@ export function WorkspaceShell({
       });
     } finally {
       setInviting(false);
+    }
+  }
+
+  async function handleCreateInviteLink() {
+    const trimmed = inviteEmail.trim();
+    if (!trimmed) {
+      setMemberMessage({ tone: "error", text: "Enter an email address first to generate an invite link." });
+      return;
+    }
+    setCreatingLink(true);
+    setMemberMessage(null);
+    setGeneratedInviteUrl(null);
+    setCopiedInvite(false);
+    try {
+      const response = await fetch(`/api/workspaces/${slug}/invites`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: trimmed, role: inviteRole }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Could not create invite link.");
+      const fullUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}${data.invitePath}`
+          : data.invitePath;
+      setGeneratedInviteUrl(fullUrl);
+      setInvites((prev) => [
+        data.invite,
+        ...prev.filter((item) => item.email.toLowerCase() !== data.invite.email.toLowerCase()),
+      ]);
+      setInviteEmail("");
+      setMemberMessage({
+        tone: "success",
+        text: `Generated a 7-day invite link for ${data.invite.email}.`,
+      });
+      await refreshAudit();
+    } catch (caught) {
+      setMemberMessage({
+        tone: "error",
+        text: caught instanceof Error ? caught.message : "Could not create invite link.",
+      });
+    } finally {
+      setCreatingLink(false);
+    }
+  }
+
+  async function handleRevokeInvite(inviteId: string, email: string) {
+    setMemberMessage(null);
+    try {
+      const response = await fetch(`/api/workspaces/${slug}/invites/${inviteId}`, {
+        method: "DELETE",
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Could not revoke invite.");
+      setInvites((prev) => prev.filter((item) => item.id !== inviteId));
+      setMemberMessage({ tone: "success", text: `Revoked pending invite for ${email}.` });
+      await refreshAudit();
+    } catch (caught) {
+      setMemberMessage({
+        tone: "error",
+        text: caught instanceof Error ? caught.message : "Could not revoke invite.",
+      });
+    }
+  }
+
+  async function copyInviteLink() {
+    if (!generatedInviteUrl) return;
+    try {
+      await navigator.clipboard.writeText(generatedInviteUrl);
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2000);
+    } catch {
+      // Ignore clipboard API failure
     }
   }
 
@@ -426,6 +513,7 @@ export function WorkspaceShell({
         <KnowledgeChat
           slug={slug}
           hasSources={readyDocs.length > 0}
+          availableDocuments={readyDocs.map((doc) => ({ id: doc.id, title: doc.title }))}
           initialConversations={initialConversations}
         />
       </div>
@@ -474,7 +562,11 @@ export function WorkspaceShell({
                     >
                       <div className="flex min-w-0 items-center gap-3.5">
                         <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-indigo-50 text-xs font-bold uppercase text-indigo-700">
-                          {doc.title.toLowerCase().endsWith(".pdf") ? "PDF" : "TXT"}
+                          {doc.title.toLowerCase().endsWith(".pdf")
+                            ? "PDF"
+                            : doc.title.toLowerCase().endsWith(".docx")
+                              ? "DOCX"
+                              : "TXT"}
                         </span>
                         <div className="min-w-0">
                           <p className="truncate font-semibold text-slate-900">{doc.title}</p>
@@ -559,7 +651,8 @@ export function WorkspaceShell({
               <div className="px-6 py-14 text-center">
                 <p className="text-base font-semibold text-slate-900">No sources yet</p>
                 <p className="mt-1.5 text-sm text-slate-500">
-                  Upload a PDF, Markdown, or TXT file above to make this workspace answerable.
+                  Upload a PDF, DOCX, Markdown, or TXT file, or import a public URL above to make
+                  this workspace answerable.
                 </p>
               </div>
             )}
@@ -578,42 +671,109 @@ export function WorkspaceShell({
             </p>
 
             {canManage && (
-              <form
-                onSubmit={handleInviteMember}
-                className="mt-5 flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-end"
-              >
-                <label className="flex-1 text-xs font-semibold text-slate-700">
-                  Registered user email
-                  <input
-                    required
-                    type="email"
-                    value={inviteEmail}
-                    onChange={(event) => setInviteEmail(event.target.value)}
-                    placeholder="teammate@company.com"
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none ring-indigo-200 focus:ring-4"
-                  />
-                </label>
-                <label className="text-xs font-semibold text-slate-700">
-                  Role
-                  <select
-                    value={inviteRole}
-                    onChange={(event) =>
-                      setInviteRole(event.target.value as "ADMIN" | "MEMBER" | "VIEWER")
-                    }
-                    className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-                  >
-                    {role === "OWNER" && <option value="ADMIN">Admin</option>}
-                    <option value="MEMBER">Member</option>
-                    <option value="VIEWER">Viewer</option>
-                  </select>
-                </label>
-                <button
-                  disabled={inviting}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+              <div className="mt-5 space-y-3">
+                <form
+                  onSubmit={handleInviteMember}
+                  className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-end"
                 >
-                  {inviting ? "Adding…" : "Add member"}
-                </button>
-              </form>
+                  <label className="flex-1 text-xs font-semibold text-slate-700">
+                    Teammate email
+                    <input
+                      required
+                      type="email"
+                      value={inviteEmail}
+                      onChange={(event) => setInviteEmail(event.target.value)}
+                      placeholder="teammate@company.com"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none ring-indigo-200 focus:ring-4"
+                    />
+                  </label>
+                  <label className="text-xs font-semibold text-slate-700">
+                    Role
+                    <select
+                      value={inviteRole}
+                      onChange={(event) =>
+                        setInviteRole(event.target.value as "ADMIN" | "MEMBER" | "VIEWER")
+                      }
+                      className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                    >
+                      {role === "OWNER" && <option value="ADMIN">Admin</option>}
+                      <option value="MEMBER">Member</option>
+                      <option value="VIEWER">Viewer</option>
+                    </select>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      disabled={inviting || creatingLink}
+                      className="rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {inviting ? "Adding…" : "Add existing"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={inviting || creatingLink}
+                      onClick={handleCreateInviteLink}
+                      className="rounded-lg border border-indigo-200 bg-white px-3.5 py-2 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-60"
+                    >
+                      {creatingLink ? "Creating…" : "Create invite link"}
+                    </button>
+                  </div>
+                </form>
+
+                {generatedInviteUrl && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-xs">
+                    <p className="font-semibold text-indigo-900">
+                      One-time 7-day invite link (copy and share securely):
+                    </p>
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                      <input
+                        readOnly
+                        value={generatedInviteUrl}
+                        className="flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={copyInviteLink}
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700"
+                      >
+                        {copiedInvite ? "Copied ✓" : "Copy link"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {invites.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-4">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Pending invite links ({invites.length})
+                    </p>
+                    <ul className="mt-2.5 divide-y divide-slate-100">
+                      {invites.map((inv) => (
+                        <li
+                          key={inv.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-semibold text-slate-800">{inv.email}</span>
+                            <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 capitalize text-slate-600">
+                              {inv.role.toLowerCase()}
+                            </span>
+                            <span className="ml-2 text-slate-400">
+                              expires {new Date(inv.expiresAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeInvite(inv.id, inv.email)}
+                            className="rounded-md border border-slate-200 px-2 py-1 font-semibold text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                          >
+                            Revoke
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
             )}
 
             {memberMessage && (

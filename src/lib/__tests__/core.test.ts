@@ -3,8 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { deflateRawSync } from "node:zlib";
 import { validateSessionSecret } from "../auth";
 import { chunkPages, chunkText } from "../chunking";
+import { extractDocxText } from "../docx";
+import { generateInviteToken, hashInviteToken, sanitizeRedirectPath } from "../invites";
 import {
   canAssignRole,
   canDeleteDocument,
@@ -25,6 +28,11 @@ import {
   rankChunks,
 } from "../retrieval";
 import { LocalDocumentStorage } from "../storage";
+import {
+  extractTextFromHtml,
+  isPrivateOrReservedIp,
+  validateExternalUrlSyntax,
+} from "../url-import";
 import { chatSchema, inviteMemberSchema, registerSchema, workspaceSlug } from "../validation";
 import { workspaceAccessFailure } from "../workspace-access";
 
@@ -245,4 +253,87 @@ test("LocalDocumentStorage saves, reads, deletes, and blocks path traversal", as
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+function buildMinimalZip(entryName: string, content: Buffer): Buffer {
+  const nameBuf = Buffer.from(entryName, "utf8");
+  const compressed = deflateRawSync(content);
+
+  const localHeader = Buffer.alloc(30 + nameBuf.length);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(8, 8); // DEFLATE
+  localHeader.writeUInt32LE(compressed.length, 18);
+  localHeader.writeUInt32LE(content.length, 22);
+  localHeader.writeUInt16LE(nameBuf.length, 26);
+  nameBuf.copy(localHeader, 30);
+
+  const centralDirOffset = localHeader.length + compressed.length;
+  const centralHeader = Buffer.alloc(46 + nameBuf.length);
+  centralHeader.writeUInt32LE(0x02014b50, 0);
+  centralHeader.writeUInt16LE(20, 4);
+  centralHeader.writeUInt16LE(20, 6);
+  centralHeader.writeUInt16LE(8, 10);
+  centralHeader.writeUInt32LE(compressed.length, 20);
+  centralHeader.writeUInt32LE(content.length, 24);
+  centralHeader.writeUInt16LE(nameBuf.length, 28);
+  centralHeader.writeUInt32LE(0, 42);
+  nameBuf.copy(centralHeader, 46);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralHeader.length, 12);
+  eocd.writeUInt32LE(centralDirOffset, 16);
+
+  return Buffer.concat([localHeader, compressed, centralHeader, eocd]);
+}
+
+test("extractDocxText extracts paragraphs and decodes XML entities from DOCX archive", () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:r><w:t>Security &amp; Compliance Policy</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Rotate API keys every 90 days.</w:t></w:r></w:p>
+      </w:body>
+    </w:document>`;
+  const fakeDocx = buildMinimalZip("word/document.xml", Buffer.from(xml, "utf8"));
+  const extracted = extractDocxText(fakeDocx);
+
+  assert.equal(extracted, "Security & Compliance Policy\n\nRotate API keys every 90 days.");
+});
+
+test("URL importer blocks SSRF private addresses and cleans HTML pages", () => {
+  assert.equal(isPrivateOrReservedIp("127.0.0.1"), true);
+  assert.equal(isPrivateOrReservedIp("169.254.169.254"), true);
+  assert.equal(isPrivateOrReservedIp("10.0.0.5"), true);
+  assert.equal(isPrivateOrReservedIp("192.168.1.20"), true);
+  assert.equal(isPrivateOrReservedIp("::1"), true);
+  assert.equal(isPrivateOrReservedIp("93.184.216.34"), false);
+
+  assert.throws(() => validateExternalUrlSyntax("http://localhost:3000/secret"));
+  assert.throws(() => validateExternalUrlSyntax("http://169.254.169.254/latest/meta-data"));
+  assert.throws(() => validateExternalUrlSyntax("file:///etc/passwd"));
+  assert.equal(validateExternalUrlSyntax("https://example.com/docs").hostname, "example.com");
+
+  const parsed = extractTextFromHtml(
+    `<html><head><title>API Guide</title><style>body{color:red}</style></head>
+     <body><nav>Menu</nav><main><h1>Auth</h1><p>Use Bearer tokens &amp; TLS.</p></main>
+     <script>alert(1)</script></body></html>`,
+  );
+  assert.equal(parsed.title, "API Guide");
+  assert.match(parsed.text, /Use Bearer tokens & TLS\./);
+  assert.doesNotMatch(parsed.text, /alert\(1\)|Menu|color:red/);
+});
+
+test("invite token hashing and safe redirect sanitization prevent open redirects", () => {
+  const token = generateInviteToken();
+  assert.ok(token.length >= 24);
+  assert.equal(hashInviteToken(token), hashInviteToken(token));
+  assert.notEqual(hashInviteToken(token), token);
+
+  assert.equal(sanitizeRedirectPath("/invite/abc123"), "/invite/abc123");
+  assert.equal(sanitizeRedirectPath("//evil.com/phish"), "/app");
+  assert.equal(sanitizeRedirectPath("https://evil.com"), "/app");
 });

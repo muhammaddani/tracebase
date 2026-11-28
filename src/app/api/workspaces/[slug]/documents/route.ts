@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import path from "path";
 import { NextResponse } from "next/server";
 import { chunkPages, type ChunkOutput } from "@/lib/chunking";
+import { extractDocxText } from "@/lib/docx";
 import { extractPdfPages } from "@/lib/pdf";
 import { canUploadDocuments } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
@@ -10,9 +11,11 @@ import { requireWorkspaceAccess } from "@/lib/workspace-access";
 import { embedDocumentChunks, getDocumentEmbeddingCounts } from "@/lib/vector-store";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const ALLOWED_TYPES = new Set(["text/plain", "text/markdown", "application/pdf"]);
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const ALLOWED_TYPES = new Set(["text/plain", "text/markdown", "application/pdf", DOCX_MIME]);
 const TEXT_EXTENSIONS = new Set([".txt", ".md", ".markdown"]);
 const PDF_EXTENSION = ".pdf";
+const DOCX_EXTENSION = ".docx";
 
 function safeTitle(name: string) {
   return path.basename(name).replace(/[\x00-\x1f<>:"/\\|?*]/g, "_").slice(0, 180) || "untitled-document";
@@ -67,17 +70,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
 
   const extension = path.extname(file.name).toLowerCase();
   const isPdf = extension === PDF_EXTENSION || file.type === "application/pdf";
+  const isDocx = extension === DOCX_EXTENSION || file.type === DOCX_MIME;
   const isText = TEXT_EXTENSIONS.has(extension) || file.type.startsWith("text/");
 
-  if (!ALLOWED_TYPES.has(file.type) && !TEXT_EXTENSIONS.has(extension) && !isPdf) {
-    return NextResponse.json({ error: "Only PDF, TXT, and Markdown files are supported." }, { status: 415 });
+  if (!ALLOWED_TYPES.has(file.type) && !TEXT_EXTENSIONS.has(extension) && !isPdf && !isDocx) {
+    return NextResponse.json(
+      { error: "Only PDF, DOCX, TXT, and Markdown files are supported." },
+      { status: 415 },
+    );
   }
   if (!file.size || file.size > MAX_FILE_SIZE) {
     return NextResponse.json({ error: "Documents must be between 1 byte and 10 MB." }, { status: 413 });
   }
 
   const title = safeTitle(file.name);
-  const storedName = `${randomUUID()}${extension || (isPdf ? ".pdf" : ".txt")}`;
+  const storedName = `${randomUUID()}${extension || (isPdf ? ".pdf" : isDocx ? ".docx" : ".txt")}`;
   const rawBuffer = Buffer.from(await file.arrayBuffer());
   const storedRef = await documentStorage.save(access.workspace.id, storedName, rawBuffer);
 
@@ -90,6 +97,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
       chunks = chunkPages(pages);
       if (!chunks.length) {
         extractionError = "No selectable text found in PDF (scanned/image-only PDFs are not yet supported).";
+      }
+    } else if (isDocx) {
+      const text = extractDocxText(rawBuffer);
+      chunks = chunkPages([{ page: null, text }]);
+      if (!chunks.length) {
+        extractionError = "No readable text found in the uploaded DOCX file.";
       }
     } else if (isText) {
       const text = rawBuffer.toString("utf8");
@@ -112,7 +125,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
         uploadedById: access.userId,
         title,
         sourceUrl: storedRef,
-        mimeType: file.type || (isPdf ? "application/pdf" : "text/plain"),
+        mimeType: file.type || (isPdf ? "application/pdf" : isDocx ? DOCX_MIME : "text/plain"),
         sizeBytes: file.size,
         status,
       },
