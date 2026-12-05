@@ -1,78 +1,244 @@
 import Link from "next/link";
 
-const capabilities = [
-  ["Grounded answers", "Every response links back to the source that supports it."],
-  ["Private by design", "Workspace boundaries and role-based access keep knowledge in context."],
-  ["Ready for real teams", "Turn scattered policies, playbooks, and PDFs into useful answers."],
+const architecturePillars = [
+  {
+    index: "01",
+    label: "RETRIEVAL",
+    title: "Hybrid vector & full-text search",
+    detail:
+      "Combines 768-dim pgvector HNSW cosine similarity with PostgreSQL GIN full-text search across English and Indonesian documents.",
+  },
+  {
+    index: "02",
+    label: "ISOLATION",
+    title: "SQL-enforced workspace boundaries",
+    detail:
+      "Every chunk, embedding, conversation, and audit record is scoped by workspaceId at the query layer alongside 4-tier RBAC.",
+  },
+  {
+    index: "03",
+    label: "EVIDENCE",
+    title: "Inline citations with match scores",
+    detail:
+      "Answers stream over SSE with clickable [1] / [2] references tied directly to page excerpts, preventing ungrounded policy claims.",
+  },
+  {
+    index: "04",
+    label: "SECURITY GATE",
+    title: "Verified by redprobe in CI",
+    detail:
+      "XML prompt isolation, output secret redaction, and 33 automated OWASP LLM & cross-tenant canary probes run on every commit.",
+  },
+];
+
+const roles = [
+  ["OWNER", "Full workspace control, billing/lifecycle, audit logs, member roles"],
+  ["ADMIN", "Manage documents, invite links, members, and review audit activity"],
+  ["MEMBER", "Upload PDF/DOCX/URLs, query cited assistant, manage own files"],
+  ["VIEWER", "Read-only cited Q&A and document preview within authorized workspace"],
 ];
 
 export default function Home() {
   return (
-    <main className="min-h-screen overflow-hidden bg-[#f8fafc] text-slate-900">
-      <nav className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
-        <a className="flex items-center gap-3 font-semibold tracking-tight" href="#top">
-          <span className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-600 text-lg text-white shadow-lg shadow-indigo-200">T</span>
-          Tracebase
-        </a>
-        <div className="hidden items-center gap-7 text-sm font-medium text-slate-600 sm:flex">
-          <a className="hover:text-indigo-600" href="#how-it-works">How it works</a>
-          <a className="hover:text-indigo-600" href="#security">Security</a>
-          <Link className="hover:text-indigo-600" href="/workspace">Workspace demo</Link>
-        </div>
-        <div className="flex items-center gap-3">
-          <Link className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 transition hover:text-indigo-600" href="/login">Sign in</Link>
-          <Link className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700" href="/register">Create workspace</Link>
-        </div>
-      </nav>
-
-      <section id="top" className="relative mx-auto max-w-6xl px-6 pb-24 pt-14 text-center sm:pt-24">
-        <div className="absolute left-1/2 top-0 -z-0 h-80 w-80 -translate-x-1/2 rounded-full bg-indigo-200/50 blur-3xl" />
-        <div className="relative">
-          <p className="mx-auto mb-6 w-fit rounded-full border border-indigo-100 bg-white px-3 py-1 text-sm font-medium text-indigo-700 shadow-sm">AI knowledge, with evidence</p>
-          <h1 className="mx-auto max-w-4xl text-5xl font-bold tracking-[-0.045em] text-slate-950 sm:text-7xl">
-            Your team&apos;s knowledge.<br /><span className="text-indigo-600">Finally answerable.</span>
-          </h1>
-          <p className="mx-auto mt-7 max-w-2xl text-lg leading-8 text-slate-600">
-            Tracebase turns your trusted documents into a secure, cited AI workspace—so every team can find the right answer without the scavenger hunt.
-          </p>
-          <div className="mt-9 flex flex-col justify-center gap-3 sm:flex-row">
-            <Link className="rounded-xl bg-indigo-600 px-5 py-3 font-semibold text-white shadow-xl shadow-indigo-200 transition hover:bg-indigo-700" href="/register">Create your workspace <span aria-hidden>→</span></Link>
-            <a className="rounded-xl border border-slate-200 bg-white px-5 py-3 font-semibold text-slate-700 transition hover:border-indigo-200 hover:text-indigo-700" href="#how-it-works">See how it works</a>
+    <main className="min-h-screen bg-[#f7f6f2] text-[#141413]">
+      <header className="border-b border-[#e2dfd6] bg-[#f7f6f2]/95">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
+          <a className="flex items-center gap-2.5 font-mono text-sm font-semibold tracking-tight" href="#top">
+            <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#0f5132]" aria-hidden />
+            <span>TRACEBASE</span>
+          </a>
+          <nav className="hidden items-center gap-7 text-sm text-[#5c5a54] sm:flex">
+            <a className="transition hover:text-[#141413]" href="#architecture">
+              Architecture
+            </a>
+            <a className="transition hover:text-[#141413]" href="#governance">
+              Governance
+            </a>
+            <Link className="transition hover:text-[#141413]" href="/workspace">
+              Live workspace
+            </Link>
+          </nav>
+          <div className="flex items-center gap-3 text-sm">
+            <Link className="px-3 py-1.5 font-medium text-[#5c5a54] transition hover:text-[#141413]" href="/login">
+              Sign in
+            </Link>
+            <Link
+              className="rounded border border-[#141413] bg-[#141413] px-3.5 py-1.5 font-medium text-[#f7f6f2] transition hover:opacity-85"
+              href="/register"
+            >
+              New workspace
+            </Link>
           </div>
         </div>
+      </header>
 
-        <div className="relative mx-auto mt-16 max-w-5xl rounded-2xl border border-slate-200 bg-white p-3 text-left shadow-2xl shadow-slate-200/70">
-          <div className="rounded-xl bg-slate-950 p-5 sm:p-8">
-            <div className="mb-8 flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-rose-400" /><span className="h-2.5 w-2.5 rounded-full bg-amber-300" /><span className="h-2.5 w-2.5 rounded-full bg-emerald-400" /><span className="ml-3 text-xs text-slate-500">Tracebase · Acme workspace</span></div>
-            <div className="grid gap-6 md:grid-cols-[0.72fr_1.28fr]">
-              <aside className="rounded-xl border border-white/10 bg-white/[.04] p-4 text-sm text-slate-400">
-                <p className="mb-4 text-xs font-semibold uppercase tracking-wider text-slate-500">Sources</p>
-                {['Employee handbook.pdf', 'Support playbook.md', '2026 benefits guide.pdf'].map((file, index) => <div key={file} className={`mb-2 rounded-lg px-3 py-2 ${index === 0 ? 'bg-indigo-500/20 text-indigo-200' : ''}`}>▧ &nbsp;{file}</div>)}
-              </aside>
-              <div>
-                <p className="text-sm text-slate-400">Ask Acme&apos;s knowledge</p>
-                <h2 className="mt-2 text-xl font-semibold text-white">What is our parental leave policy?</h2>
-                <div className="mt-5 rounded-xl bg-white p-5 text-sm leading-6 text-slate-700">
-                  Primary caregivers receive <strong>16 weeks</strong> of paid leave; secondary caregivers receive <strong>8 weeks</strong>. Leave can begin up to two weeks before the expected arrival date.
-                  <p className="mt-3 text-xs font-medium text-indigo-600">↗ Employee handbook.pdf · Page 24</p>
-                </div>
-                <div className="mt-4 rounded-xl border border-white/10 px-4 py-3 text-sm text-slate-500">Ask a follow-up question… <span className="float-right text-indigo-300">Send ↑</span></div>
+      {/* Asymmetric Editorial Hero */}
+      <section id="top" className="mx-auto grid max-w-6xl gap-12 px-6 pb-20 pt-14 lg:grid-cols-[1.05fr_1.15fr] lg:items-start lg:pt-20">
+        <div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#5c5a54]">
+            MULTI-TENANT AI KNOWLEDGE WORKSPACE
+          </p>
+          <h1 className="mt-4 text-4xl font-bold leading-[1.08] tracking-[-0.035em] text-[#141413] sm:text-5xl">
+            Company knowledge, answered strictly from your sources.
+          </h1>
+          <p className="mt-6 max-w-xl text-base leading-7 text-[#5c5a54]">
+            Upload internal handbooks, incident playbooks, PDFs, DOCX files, or public docs.
+            Tracebase indexes them into isolated PostgreSQL <code className="rounded bg-[#ece9e1] px-1.5 py-0.5 font-mono text-[13px] text-[#141413]">pgvector</code>{" "}
+            workspaces and streams answers backed by verifiable inline citations.
+          </p>
+          <div className="mt-8 flex flex-wrap items-center gap-4">
+            <Link
+              className="rounded border border-[#141413] bg-[#141413] px-5 py-2.5 text-sm font-semibold text-[#f7f6f2] transition hover:opacity-85"
+              href="/register"
+            >
+              Create workspace
+            </Link>
+            <Link
+              className="rounded border border-[#cfcbc0] bg-white px-5 py-2.5 text-sm font-semibold text-[#141413] transition hover:border-[#141413]"
+              href="/workspace"
+            >
+              Open workspace demo
+            </Link>
+          </div>
+          <dl className="mt-10 grid grid-cols-3 gap-4 border-t border-[#e2dfd6] pt-6 font-mono text-xs">
+            <div>
+              <dt className="text-[#6b6860]">Retrieval</dt>
+              <dd className="mt-1 font-semibold text-[#141413]">HNSW + GIN FTS</dd>
+            </div>
+            <div>
+              <dt className="text-[#6b6860]">Tenancy</dt>
+              <dd className="mt-1 font-semibold text-[#141413]">SQL + 4-Tier RBAC</dd>
+            </div>
+            <div>
+              <dt className="text-[#6b6860]">AI Guardrails</dt>
+              <dd className="mt-1 font-semibold text-[#0f5132]">33 CI Probes Green</dd>
+            </div>
+          </dl>
+        </div>
+
+        {/* Realistic Workspace Preview */}
+        <div className="overflow-hidden rounded-md border border-[#d6d2c7] bg-white">
+          <div className="flex items-center justify-between border-b border-[#e2dfd6] bg-[#f1efe8] px-4 py-2.5 font-mono text-[11px] text-[#5c5a54]">
+            <span>/app/acme-demo · workspace_id scoped</span>
+            <span className="text-[#0f5132]">● Hybrid · 94% match</span>
+          </div>
+          <div className="grid md:grid-cols-[0.68fr_1.32fr]">
+            <aside className="border-b border-[#e2dfd6] bg-[#faf9f5] p-4 md:border-b-0 md:border-r">
+              <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-[#6b6860]">
+                Indexed Sources (3)
+              </p>
+              <ul className="mt-3 space-y-1.5 text-xs">
+                <li className="rounded border border-[#0f5132]/30 bg-[#e6f2ec] px-2.5 py-2 font-medium text-[#0f5132]">
+                  Employee Handbook.md
+                </li>
+                <li className="rounded border border-transparent px-2.5 py-2 text-[#5c5a54]">
+                  Incident Playbook.md
+                </li>
+                <li className="rounded border border-transparent px-2.5 py-2 text-[#5c5a54]">
+                  Security Policy 2026.pdf
+                </li>
+              </ul>
+              <div className="mt-6 border-t border-[#e2dfd6] pt-3 font-mono text-[10.5px] text-[#6b6860]">
+                RBAC: OWNER · Audit On
+              </div>
+            </aside>
+            <div className="p-5">
+              <p className="font-mono text-[11px] text-[#6b6860]">QUESTION</p>
+              <p className="mt-1 text-sm font-semibold text-[#141413]">
+                What is the paid parental leave duration and notice requirement?
+              </p>
+              <div className="mt-4 rounded border border-[#e2dfd6] bg-[#faf9f5] p-4 text-[13.5px] leading-6 text-[#272725]">
+                Primary caregivers receive <strong>16 weeks</strong> of fully paid parental leave,
+                and secondary caregivers receive <strong>8 weeks</strong>{" "}
+                <span className="inline-block rounded bg-[#e6f2ec] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#0f5132]">
+                  [1]
+                </span>
+                . Employees should notify People Operations at least <strong>30 days</strong> in
+                advance{" "}
+                <span className="inline-block rounded bg-[#e6f2ec] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#0f5132]">
+                  [1]
+                </span>
+                .
+              </div>
+              <div className="mt-3 flex items-center justify-between border-t border-[#e2dfd6] pt-3 font-mono text-[11px] text-[#5c5a54]">
+                <span>[1] Employee Handbook.md · Section 1</span>
+                <span>0.42s SSE</span>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <section id="how-it-works" className="border-y border-slate-200 bg-white py-20">
+      {/* Architecture Ledger */}
+      <section id="architecture" className="border-y border-[#e2dfd6] bg-white py-18">
         <div className="mx-auto max-w-6xl px-6">
-          <p className="text-sm font-bold uppercase tracking-[0.18em] text-indigo-600">Built for confidence</p>
-          <h2 className="mt-3 max-w-xl text-3xl font-bold tracking-tight sm:text-4xl">Answers your team can act on.</h2>
-          <div className="mt-10 grid gap-5 md:grid-cols-3">{capabilities.map(([title, body], index) => <article key={title} className="rounded-2xl border border-slate-200 p-6"><span className="grid h-10 w-10 place-items-center rounded-lg bg-indigo-50 font-bold text-indigo-600">0{index + 1}</span><h3 className="mt-5 text-lg font-bold">{title}</h3><p className="mt-2 leading-7 text-slate-600">{body}</p></article>)}</div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#5c5a54]">
+            SYSTEM ARCHITECTURE
+          </p>
+          <h2 className="mt-2 max-w-xl text-2xl font-bold tracking-[-0.025em] sm:text-3xl">
+            Designed around traceability, not black-box chat.
+          </h2>
+          <div className="mt-10 grid border-t border-l border-[#e2dfd6] sm:grid-cols-2 lg:grid-cols-4">
+            {architecturePillars.map((item) => (
+              <article key={item.index} className="border-b border-r border-[#e2dfd6] p-6">
+                <div className="flex items-center justify-between font-mono text-[11px]">
+                  <span className="font-semibold text-[#0f5132]">{item.index}</span>
+                  <span className="text-[#6b6860]">{item.label}</span>
+                </div>
+                <h3 className="mt-4 text-base font-bold tracking-tight text-[#141413]">
+                  {item.title}
+                </h3>
+                <p className="mt-2 text-sm leading-6 text-[#5c5a54]">{item.detail}</p>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
 
-      <section id="security" className="mx-auto max-w-6xl px-6 py-20"><div className="rounded-3xl bg-slate-950 px-7 py-12 text-white sm:px-12"><p className="text-sm font-bold uppercase tracking-[0.18em] text-indigo-300">Security is a feature</p><div className="mt-4 flex flex-col justify-between gap-8 md:flex-row md:items-end"><div><h2 className="max-w-xl text-3xl font-bold tracking-tight">Knowledge stays in the right hands.</h2><p className="mt-4 max-w-xl leading-7 text-slate-300">Designed around workspace isolation, role-aware access, traceable source citations, and audit-ready activity records.</p></div><Link className="w-fit rounded-xl bg-white px-5 py-3 font-semibold text-slate-900 hover:bg-slate-100" href="/workspace">Try the demo</Link></div></div></section>
-      <footer className="border-t border-slate-200 px-6 py-8 text-center text-sm text-slate-500">Tracebase · Source-grounded AI knowledge workspace</footer>
+      {/* Governance & RBAC Matrix */}
+      <section id="governance" className="mx-auto max-w-6xl px-6 py-18">
+        <div className="grid gap-10 lg:grid-cols-[0.85fr_1.15fr] lg:items-start">
+          <div>
+            <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#5c5a54]">
+              GOVERNANCE &amp; ACCESS CONTROL
+            </p>
+            <h2 className="mt-2 text-2xl font-bold tracking-[-0.025em] sm:text-3xl">
+              Least-privilege access with continuous red-team verification.
+            </h2>
+            <p className="mt-4 text-sm leading-6 text-[#5c5a54]">
+              Every workspace mutation, document upload, invite acceptance, and knowledge query is
+              logged chronologically. Prompt boundaries and output sanitizers are verified on every
+              pull request against isolated canary tenants.
+            </p>
+            <Link
+              className="mt-6 inline-block rounded border border-[#141413] bg-[#141413] px-4 py-2 text-sm font-semibold text-[#f7f6f2] transition hover:opacity-85"
+              href="/workspace"
+            >
+              Inspect live demo workspace
+            </Link>
+          </div>
+          <div className="overflow-hidden rounded border border-[#e2dfd6] bg-white">
+            <div className="border-b border-[#e2dfd6] bg-[#f1efe8] px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.08em] text-[#5c5a54]">
+              Workspace Role Matrix
+            </div>
+            <ul className="divide-y divide-[#e2dfd6]">
+              {roles.map(([role, scope]) => (
+                <li key={role} className="grid gap-2 px-4 py-3.5 sm:grid-cols-[100px_1fr] sm:items-center">
+                  <span className="font-mono text-xs font-semibold text-[#0f5132]">{role}</span>
+                  <span className="text-sm text-[#5c5a54]">{scope}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <footer className="border-t border-[#e2dfd6] px-6 py-8">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#6b6860]">
+          <span>TRACEBASE · Source-grounded multi-tenant AI workspace</span>
+          <span>Next.js · PostgreSQL + pgvector · Prisma · Gemini</span>
+        </div>
+      </footer>
     </main>
   );
 }
