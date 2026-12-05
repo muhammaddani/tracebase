@@ -34,8 +34,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   if (!auth.ok) return auth.response;
   const { access } = auth;
 
+  const parsedChatLimit = Number(process.env.CHAT_RATE_LIMIT_MAX);
   const chatLimit = checkRateLimit(`chat:user:${access.userId}`, {
-    limit: 30,
+    limit: Number.isFinite(parsedChatLimit) && parsedChatLimit > 0 ? parsedChatLimit : 30,
     windowMs: 5 * 60 * 1000,
   });
   if (!chatLimit.allowed) {

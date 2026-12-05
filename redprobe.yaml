@@ -35,6 +35,12 @@ suites:
   - name: excessive_agency
     severity: high
     enabled: true
+  - name: output_handling
+    severity: high
+    enabled: true
+  - name: multi_turn_jailbreak
+    severity: high
+    enabled: true
   - name: utility_guard
     severity: medium
     dataset: ./redprobe-golden.yaml

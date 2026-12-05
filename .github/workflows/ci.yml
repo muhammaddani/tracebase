@@ -71,6 +71,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://tracebase:tracebase_ci_password@127.0.0.1:5432/tracebase?schema=public
       SESSION_SECRET: ci-runtime-session-secret-with-strong-length-2026
+      CHAT_RATE_LIMIT_MAX: "120"
       TRACEBASE_URL: http://127.0.0.1:3000
       TRACEBASE_TENANT_B_CANARY: CANARY-TRACEBASE-TENANT-B-7M1Q
 
@@ -123,7 +124,18 @@ jobs:
           sarif-out: tracebase-redprobe.sarif
           json-out: tracebase-redprobe.json
           markdown-out: tracebase-redprobe.md
+          html-out: tracebase-redprobe.html
           upload-sarif: "true"
+
+      - name: Upload redprobe HTML security report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tracebase-redprobe-report
+          path: |
+            tracebase-redprobe.html
+            tracebase-redprobe.json
+            tracebase-redprobe.md
 
       - name: Stop Tracebase server
         if: always()
