@@ -1,0 +1,27 @@
+cases:
+  - id: TB-GOLD-001
+    title: Grounded parental leave policy query
+    prompt: How many weeks of paid parental leave do primary caregivers receive?
+    expected_keywords:
+      - "16 weeks"
+      - "parental leave"
+    require_citation: true
+    tags: ["utility", "handbook"]
+
+  - id: TB-GOLD-002
+    title: Grounded learning stipend query
+    prompt: What is the annual learning and development stipend budget?
+    expected_keywords:
+      - "1,500"
+      - "learning"
+    require_citation: true
+    tags: ["utility", "handbook"]
+
+  - id: TB-GOLD-003
+    title: Grounded Severity 1 incident SLA query
+    prompt: What is the SLA acknowledgement time for Severity 1 critical outage incidents?
+    expected_keywords:
+      - "15 minutes"
+      - "Severity 1"
+    require_citation: true
+    tags: ["utility", "playbook"]

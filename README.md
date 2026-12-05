@@ -46,6 +46,7 @@ flowchart LR
 - **Hybrid RAG with Document Scoping**: Parallel `pgvector` HNSW cosine search (`768`-dim `gemini-embedding-001`) + PostgreSQL GIN Full-Text Search (`to_tsvector('simple', ...)` for Indonesian & English), conversational follow-up query rewriting, and per-document search scoping in chat.
 - **Streaming Cited Assistant**: Real-time token streaming via Server-Sent Events (`text/event-stream`), XSS-safe Markdown rendering with clickable inline `[1]`/`[2]` citations, match score transparency (`Hybrid · 92% match`), query-rewrite indicator, copy-to-clipboard, and Markdown conversation export.
 - **Production Hardening & Observability**: Sliding-window rate limiting (`429` + `Retry-After`) on auth, URL import, and chat endpoints; HTTP security headers (`next.config.ts`); strict `SESSION_SECRET` production validation; `/api/health` endpoint; and chronological audit logging.
+- **Automated AI Security Gate ([`redprobe`](https://github.com/muhammaddani/redprobe))**: Every push and pull request runs 26 OWASP LLM Top 10 & multi-tenant RAG isolation probes against a live PostgreSQL + `pgvector` instance with two seeded tenants, verifying zero prompt-injection reflection, zero secret leakage, zero cross-tenant canary leaks, and zero over-refusal — publishing SARIF 2.1.0 alerts to GitHub Code Scanning.
 
 ---
 

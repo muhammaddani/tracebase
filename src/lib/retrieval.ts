@@ -1,3 +1,5 @@
+import { sanitizeGroundedOutput } from "@/lib/ai-guardrails";
+
 export type SearchChunk = {
   id: string;
   content: string;
@@ -104,14 +106,14 @@ export function mergeHybridResults(
   return [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
-export function groundedResponse(question: string, results: RankedChunk[]) {
+export function groundedResponse(_question: string, results: RankedChunk[]) {
   if (!results.length) {
     return "I couldn't find an answer in the sources available to this workspace. Try using more specific terms or upload a relevant document.";
   }
   const excerpts = results.slice(0, 2).map((result, index) => {
     const pageLabel = result.page ? ` (p. ${result.page})` : "";
-    const snippet = result.content.replace(/\s+/g, " ").trim().slice(0, 520);
+    const snippet = sanitizeGroundedOutput(result.content.replace(/\s+/g, " ").trim().slice(0, 520));
     return `[${index + 1}] ${result.document.title}${pageLabel}: ${snippet}`;
   });
-  return `Based on the available workspace sources, here is the most relevant information for “${question}”:\n\n${excerpts.map((excerpt) => `• ${excerpt}`).join("\n\n")}\n\nReview the linked citations below for the full context.`;
+  return `Based on the available workspace sources, here is the most relevant information found:\n\n${excerpts.map((excerpt) => `• ${excerpt}`).join("\n\n")}\n\nReview the linked citations below for the full context.`;
 }

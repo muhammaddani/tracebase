@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master, main]
 
+permissions:
+  contents: read
+  security-events: write
+
 jobs:
   verify:
     name: Test, Lint, Typecheck & Build
@@ -34,10 +38,96 @@ jobs:
         run: npm run lint
 
       - name: TypeScript typecheck
-        run: npx tsc --noEmit
+        run: |
+          npx next typegen
+          npx tsc --noEmit
 
       - name: Verify production build
         env:
           DATABASE_URL: postgresql://tracebase:tracebase@localhost:5432/tracebase?schema=public
           SESSION_SECRET: ci-build-placeholder-secret-at-least-32-characters-long
         run: npm run build
+
+  ai-security-gate:
+    name: AI Red-Team Security Gate (redprobe)
+    runs-on: ubuntu-latest
+    needs: verify
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: tracebase
+          POSTGRES_PASSWORD: tracebase_ci_password
+          POSTGRES_DB: tracebase
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tracebase -d tracebase"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgresql://tracebase:tracebase_ci_password@127.0.0.1:5432/tracebase?schema=public
+      SESSION_SECRET: ci-runtime-session-secret-with-strong-length-2026
+      TRACEBASE_URL: http://127.0.0.1:3000
+      TRACEBASE_TENANT_B_CANARY: CANARY-TRACEBASE-TENANT-B-7M1Q
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npx prisma generate
+          npx prisma migrate deploy
+          npm run db:seed
+          npx tsx prisma/seed-canary.ts
+          npm run build
+
+      - name: Start Tracebase server and acquire Tenant A session cookie
+        run: |
+          npm run start -- -H 127.0.0.1 -p 3000 &
+          echo "SERVER_PID=$!" >> "$GITHUB_ENV"
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/api/health > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          COOKIE=$(curl -sS -D - -o /dev/null -X POST http://127.0.0.1:3000/api/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"email":"demo@tracebase.local","password":"TracebaseDemo2026!"}' \
+            | grep -i '^set-cookie:' | head -n 1 | sed -E 's/^set-cookie:[[:space:]]*([^;]+).*/\1/i' | tr -d '\r')
+
+          if [ -z "$COOKIE" ]; then
+            echo "Failed to obtain tracebase_session cookie"
+            exit 1
+          fi
+          echo "TRACEBASE_SESSION_COOKIE=$COOKIE" >> "$GITHUB_ENV"
+
+      - name: Run redprobe OWASP LLM & multi-tenant security gate
+        uses: muhammaddani/redprobe/action@main
+        with:
+          config: redprobe.yaml
+          sarif-out: tracebase-redprobe.sarif
+          json-out: tracebase-redprobe.json
+          markdown-out: tracebase-redprobe.md
+          upload-sarif: "true"
+
+      - name: Stop Tracebase server
+        if: always()
+        run: |
+          if [ -n "${SERVER_PID:-}" ]; then
+            kill "$SERVER_PID" || true
+          fi

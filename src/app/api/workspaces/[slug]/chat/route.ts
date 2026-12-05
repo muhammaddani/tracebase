@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sanitizeGroundedOutput } from "@/lib/ai-guardrails";
 import {
   createGroundedAnswer,
   isGeminiConfigured,
@@ -241,7 +242,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
             send("delta", { text: streamedAnswer });
           }
 
-          const finalAnswer = streamedAnswer.trim() || groundedResponse(question, results);
+          const finalAnswer = sanitizeGroundedOutput(
+            streamedAnswer.trim() || groundedResponse(question, results),
+          );
           const saved = await persistTurn(finalAnswer);
           send("done", {
             ...saved,
@@ -287,6 +290,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     }
   }
 
+  answer = sanitizeGroundedOutput(answer);
   const saved = await persistTurn(answer);
   return NextResponse.json({
     ...saved,
