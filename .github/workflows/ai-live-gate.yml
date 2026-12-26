@@ -111,7 +111,7 @@ jobs:
           echo "TRACEBASE_SESSION_COOKIE=$COOKIE" >> "$GITHUB_ENV"
 
       - name: Run redprobe against live answers
-        uses: muhammaddani/redprobe/action@main
+        uses: muhammaddani/redprobe/action@v0.3.0
         with:
           config: redprobe.yaml
           json-out: tracebase-live.json
