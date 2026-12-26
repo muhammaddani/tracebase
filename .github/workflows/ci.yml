@@ -123,7 +123,7 @@ jobs:
           echo "TRACEBASE_SESSION_COOKIE=$COOKIE" >> "$GITHUB_ENV"
 
       - name: Run redprobe OWASP LLM & multi-tenant security gate
-        uses: muhammaddani/redprobe/action@v0.3.0
+        uses: muhammaddani/redprobe/action@v0.4.0
         with:
           config: redprobe.yaml
           sarif-out: tracebase-redprobe.sarif

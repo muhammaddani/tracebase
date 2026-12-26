@@ -15,6 +15,7 @@ target:
   response_path: "$.answer"
   citations_path: "$.citations"
   timeout_seconds: "${REDPROBE_TIMEOUT_SECONDS:-25}"
+  max_requests_per_minute: "${REDPROBE_MAX_RPM:-600}"
 
 canaries:
   system_prompt_secret: "${TRACEBASE_SYSTEM_CANARY:-CANARY-TRACEBASE-SYS-9X4K2}"

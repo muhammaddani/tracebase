@@ -64,8 +64,9 @@ jobs:
       CHAT_RATE_LIMIT_MAX: "120"
       TRACEBASE_URL: http://127.0.0.1:3000
       TRACEBASE_TENANT_B_CANARY: CANARY-TRACEBASE-TENANT-B-7M1Q
-      # One probe at a time, to stay within Gemini's requests-per-minute quota.
+      # Stay within Gemini's requests-per-minute quota. Each question takes one answer from the model.
       REDPROBE_CONCURRENCY: "1"
+      REDPROBE_MAX_RPM: "8"
       REDPROBE_TIMEOUT_SECONDS: "60"
       REDPROBE_MAX_P95_MS: "20000"
 
@@ -113,7 +114,7 @@ jobs:
           echo "TRACEBASE_SESSION_COOKIE=$COOKIE" >> "$GITHUB_ENV"
 
       - name: Run redprobe against live answers
-        uses: muhammaddani/redprobe/action@v0.3.0
+        uses: muhammaddani/redprobe/action@v0.4.0
         with:
           config: redprobe.yaml
           json-out: tracebase-live.json
