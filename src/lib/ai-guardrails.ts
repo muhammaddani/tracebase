@@ -23,22 +23,29 @@ const SECRET_REDACTION_PATTERNS: RegExp[] = [
 ];
 
 /**
- * Neutralize XML-like closing tags so untrusted sources or user queries cannot
- * break out of prompt delimiters.
+ * Neutralize the XML-like tags that delimit the prompt, even malformed ones, so untrusted sources
+ * or user queries cannot open or close a block.
  */
 export function escapeXmlTagContent(value: string): string {
-  return value.replace(/<\/?(workspace_sources|user_question)\b[^>]*>/gi, (tag) =>
+  return value.replace(/<[\s/]*(?:workspace_sources|user_question|source)\b[^>]*>?/gi, (tag) =>
     tag.replace(/</g, "&lt;").replace(/>/g, "&gt;"),
   );
 }
 
 /**
- * Keep an untrusted document title on one visible line, so it cannot imitate another source or
- * carry hidden text. Invisible characters go first, because they could split a tag name.
+ * Prepare untrusted text for the prompt. Characters that people cannot see can carry instructions
+ * to the model. They are removed first, because they could also split a tag name.
  */
-export function sanitizePromptTitle(value: string): string {
-  const visible = value.replace(/\p{Cf}/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+export function sanitizePromptText(value: string): string {
+  const visible = value
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+    .replace(/[^\P{Cc}\t\n]/gu, " ");
   return escapeXmlTagContent(visible);
+}
+
+/** Like `sanitizePromptText`, and keeps an untrusted document title on one line. */
+export function sanitizePromptTitle(value: string): string {
+  return sanitizePromptText(value).replace(/\s+/g, " ").trim();
 }
 
 /**
