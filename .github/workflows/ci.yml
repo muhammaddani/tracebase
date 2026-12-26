@@ -49,7 +49,9 @@ jobs:
         run: npm run build
 
   ai-security-gate:
-    name: AI Red-Team Security Gate (redprobe)
+    # No GEMINI_API_KEY here, so this covers retrieval, tenant isolation and the excerpt fallback.
+    # ai-live-gate.yml runs the same probes against Gemini.
+    name: AI Red-Team Security Gate (redprobe, no model)
     runs-on: ubuntu-latest
     needs: verify
 

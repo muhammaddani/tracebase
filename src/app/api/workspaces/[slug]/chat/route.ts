@@ -146,6 +146,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   }
 
   const citations = formatCitations(results);
+  // Where the answer text came from. Gemini failures fall back to document excerpts, and callers
+  // such as the live security gate need to tell the two apart.
+  let generation: "model" | "excerpt" = "excerpt";
 
   async function persistTurn(finalAnswer: string) {
     return prisma.$transaction(async (tx) => {
@@ -228,12 +231,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
                 })),
                 existingHistory,
               )) {
+                generation = "model";
                 streamedAnswer += delta;
                 send("delta", { text: delta });
               }
             } catch (error) {
               console.error("Gemini stream failed; falling back to grounded excerpt", error);
               if (!streamedAnswer.trim()) {
+                generation = "excerpt";
                 streamedAnswer = groundedResponse(question, results);
                 send("delta", { text: streamedAnswer });
               }
@@ -250,6 +255,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
           send("done", {
             ...saved,
             answer: finalAnswer,
+            generation,
             retrieval: retrievalMode,
             rewrittenQuery,
             citations,
@@ -285,6 +291,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
         })),
         existingHistory,
       );
+      generation = "model";
     } catch (error) {
       console.error("Gemini answer generation failed; using grounded excerpt fallback", error);
       answer = groundedResponse(question, results);
@@ -296,6 +303,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   return NextResponse.json({
     ...saved,
     answer,
+    generation,
     retrieval: retrievalMode,
     rewrittenQuery,
     citations,

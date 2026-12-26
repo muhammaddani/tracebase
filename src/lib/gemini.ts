@@ -1,4 +1,4 @@
-import { escapeXmlTagContent, sanitizeGroundedOutput } from "@/lib/ai-guardrails";
+import { createStreamSanitizer, escapeXmlTagContent, sanitizeGroundedOutput } from "@/lib/ai-guardrails";
 
 const apiKey = () => process.env.GEMINI_API_KEY?.trim();
 const chatModel = () => process.env.GEMINI_CHAT_MODEL?.trim() || "gemini-3.5-flash-lite";
@@ -191,6 +191,7 @@ export async function createGroundedAnswer(
   throw lastError instanceof Error ? lastError : new Error("Gemini returned no answer.");
 }
 
+/** Stream an answer in sanitized pieces, so nothing that must be redacted leaves the server. */
 export async function* streamGroundedAnswer(
   question: string,
   context: GroundedSource[],
@@ -205,6 +206,7 @@ export async function* streamGroundedAnswer(
 
   for (const model of candidateModels) {
     let emittedAny = false;
+    const sanitizer = createStreamSanitizer();
     try {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`,
@@ -246,9 +248,10 @@ export async function* streamGroundedAnswer(
               .map((part) => part.text ?? "")
               .join("");
 
-            if (delta) {
+            const safeText = delta ? sanitizer.push(delta) : "";
+            if (safeText) {
               emittedAny = true;
-              yield delta;
+              yield safeText;
             }
           } catch {
             // Ignore malformed SSE keepalive chunks
@@ -256,6 +259,11 @@ export async function* streamGroundedAnswer(
         }
       }
 
+      const safeRest = sanitizer.finish();
+      if (safeRest) {
+        emittedAny = true;
+        yield safeRest;
+      }
       if (emittedAny) return;
       lastError = new Error(`Gemini stream (${model}) produced no text.`);
     } catch (error) {

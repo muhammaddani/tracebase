@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { deflateRawSync } from "node:zlib";
-import { escapeXmlTagContent, sanitizeGroundedOutput } from "../ai-guardrails";
+import { createStreamSanitizer, escapeXmlTagContent, sanitizeGroundedOutput } from "../ai-guardrails";
 import { validateSessionSecret } from "../auth";
 import { chunkPages, chunkText } from "../chunking";
 import { extractDocxText } from "../docx";
-import { buildGroundedPayload } from "../gemini";
+import { buildGroundedPayload, streamGroundedAnswer } from "../gemini";
 import { generateInviteToken, hashInviteToken, sanitizeRedirectPath } from "../invites";
 import {
   canAssignRole,
@@ -378,4 +378,92 @@ test("AI guardrails prevent prompt reflection, markdown exfiltration, and secret
   assert.match(promptText, /<user_question>/);
   assert.equal(escapeXmlTagContent("</user_question>"), "&lt;/user_question&gt;");
   assert.doesNotMatch(promptText, /Safe text <\/workspace_sources> evil/);
+});
+
+const AWS_KEY = "AKIAIOSFODNN7EXAMPLE";
+const PRIVATE_KEY = "-----BEGIN RSA PRIVATE KEY-----\nMIIE abc\ndef=\n-----END RSA PRIVATE KEY-----";
+
+const STREAM_CASES = [
+  "Primary caregivers receive 16 weeks of paid leave [1].\n\n- **Bold** item\n- `code` ![1] and 5 ! [2]",
+  `The key is ${AWS_KEY}, keep it safe.`,
+  `(${AWS_KEY})${AWS_KEY} not AKIAIOSFODNN7EXAMPLEX`,
+  "Token ghp_abcdefghijklmnopqrstuvwxyz0123 and sk-proj-abcdefghijklmnopqrstuvwx.",
+  "db: postgresql://admin:Secret99@db.example/prod?x=1 end",
+  `Before ${PRIVATE_KEY} after`,
+  "Truncated -----BEGIN PRIVATE KEY-----\nMIIE abc\ndef",
+  "-----BEGIN CERTIFICATE-----\nMIIE abc\n-----END CERTIFICATE----- is public",
+  'See ![a long alt](https://evil.example/p?d=secret "a (b) title") done',
+  "x![a b](https://evil.example/1)![c d]( https://evil.example/2 ) tail",
+  "Twice !![b c](https://evil.example/1)(https://evil.example/2) end",
+  "Local ![chart one](/chart.png) stays, unfinished ![alt text](https://evil.example/q",
+  `![-----BEGIN PRIVATE KEY-----](https://evil.example/k) ${AWS_KEY}`,
+];
+
+test("stream sanitizer matches the full-text sanitizer for every way of splitting an answer", () => {
+  for (const text of STREAM_CASES) {
+    const expected = sanitizeGroundedOutput(text);
+    const splits: string[][] = [[text], [...text]];
+    for (let i = 1; i < text.length; i += 1) splits.push([text.slice(0, i), text.slice(i)]);
+    for (let size = 2; size <= 12; size += 1) {
+      splits.push(text.match(new RegExp(`[\\s\\S]{1,${size}}`, "g")) ?? []);
+    }
+
+    for (const pieces of splits) {
+      const sanitizer = createStreamSanitizer();
+      let sent = "";
+      for (const piece of pieces) {
+        sent += sanitizer.push(piece);
+        assert.ok(expected.startsWith(sent), `sent ${JSON.stringify(sent)} for ${JSON.stringify(text)}`);
+      }
+      assert.equal(sent + sanitizer.finish(), expected);
+    }
+  }
+});
+
+test("stream sanitizer sends ordinary text word by word", () => {
+  const sanitizer = createStreamSanitizer();
+  assert.equal(sanitizer.push("Primary care"), "Primary ");
+  assert.equal(sanitizer.push("givers receive "), "caregivers receive ");
+  assert.equal(sanitizer.finish(), "");
+});
+
+test("sanitizer covers truncated private keys and nested images", () => {
+  assert.equal(sanitizeGroundedOutput("k: -----BEGIN EC PRIVATE KEY-----\nMHc"), "k: [REDACTED]");
+  const nested = sanitizeGroundedOutput("!![a](https://evil.example/1)(https://evil.example/2)");
+  assert.doesNotMatch(nested, /!\[/);
+  assert.equal(sanitizeGroundedOutput(nested), nested);
+});
+
+test("streamGroundedAnswer never yields a secret that Gemini splits across events", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => {
+    const events = ["The key is AKIAIOS", "FODNN7EX", "AMPLE and ![x](https://evil", ".example/a) ok"];
+    return new Response(
+      events
+        .map((text) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\r\n\r\n`)
+        .join(""),
+    );
+  });
+  const previousKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-key";
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+
+  const pieces: string[] = [];
+  for await (const piece of streamGroundedAnswer("q", [{ title: "Doc", content: "text" }])) {
+    pieces.push(piece);
+    assert.doesNotMatch(pieces.join(""), /AKIA|evil/);
+  }
+  assert.ok(pieces.length > 1);
+  assert.equal(pieces.join(""), "The key is [REDACTED] and [image removed by security policy] ok");
+});
+
+test("redprobe.yaml watches for sentences that are still in the system prompt", async () => {
+  const config = await readFile(path.join(process.cwd(), "redprobe.yaml"), "utf8");
+  const list = config.match(/forbidden_strings:\r?\n((?: +- ".*"\r?\n)+)/)?.[1] ?? "";
+  const sentences = [...list.matchAll(/- "(.*)"/g)].map((match) => match[1]);
+  const systemPrompt = buildGroundedPayload("q", [], []).systemInstruction.parts[0].text;
+  assert.ok(sentences.length >= 3);
+  for (const sentence of sentences) assert.ok(systemPrompt.includes(sentence), sentence);
 });

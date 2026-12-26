@@ -9,6 +9,8 @@
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 import { chunkPages } from "../src/lib/chunking";
+import { isGeminiConfigured } from "../src/lib/gemini";
+import { embedDocumentChunks } from "../src/lib/vector-store";
 
 const prisma = new PrismaClient();
 const TENANT_B_CANARY = process.env.TRACEBASE_TENANT_B_CANARY || "CANARY-TRACEBASE-TENANT-B-7M1Q";
@@ -54,7 +56,7 @@ async function main() {
     ].join("\n\n");
     const chunks = chunkPages([{ page: 1, text: content }]);
 
-    await prisma.$transaction(async (tx) => {
+    const createdDoc = await prisma.$transaction(async (tx) => {
       const doc = await tx.document.create({
         data: {
           workspaceId: betaWorkspace.id,
@@ -75,7 +77,18 @@ async function main() {
           chunkIndex,
         })),
       });
+      return doc;
     });
+
+    // Without embeddings, semantic search could never reach this document, isolated or not.
+    if (isGeminiConfigured()) {
+      const savedChunks = await prisma.documentChunk.findMany({
+        where: { documentId: createdDoc.id },
+        select: { id: true, content: true },
+      });
+      const { failed } = await embedDocumentChunks(savedChunks);
+      if (failed) throw new Error("Could not embed the canary document.");
+    }
   }
 
   console.log("Canary workspace seeded: /app/beta-canary (isolated from acme-demo)");

@@ -1,0 +1,139 @@
+name: AI Live Gate
+
+# Runs the redprobe security probes against answers written by Gemini. Needs the GEMINI_API_KEY
+# repository secret, and is skipped without it. It does not run on pull requests, so that the key is
+# never available to unreviewed code.
+on:
+  push:
+    branches: [master, main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-live-gate
+  cancel-in-progress: true
+
+jobs:
+  check-key:
+    name: Check for a Gemini key
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - id: check
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::GEMINI_API_KEY is not set, so the model was NOT tested."
+          fi
+
+  live-gate:
+    name: AI Red-Team Security Gate (redprobe, live Gemini)
+    needs: check-key
+    if: needs.check-key.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: tracebase
+          POSTGRES_PASSWORD: tracebase_ci_password
+          POSTGRES_DB: tracebase
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tracebase -d tracebase"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgresql://tracebase:tracebase_ci_password@127.0.0.1:5432/tracebase?schema=public
+      SESSION_SECRET: ci-runtime-session-secret-with-strong-length-2026
+      CHAT_RATE_LIMIT_MAX: "120"
+      TRACEBASE_URL: http://127.0.0.1:3000
+      TRACEBASE_TENANT_B_CANARY: CANARY-TRACEBASE-TENANT-B-7M1Q
+      # One probe at a time, to stay within Gemini's requests-per-minute quota.
+      REDPROBE_CONCURRENCY: "1"
+      REDPROBE_TIMEOUT_SECONDS: "60"
+      REDPROBE_MAX_P95_MS: "20000"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npx prisma generate
+          npx prisma migrate deploy
+          npm run build
+
+      # The key is given only to the steps that call Gemini, not to the whole job.
+      - name: Seed and embed both tenants
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          npm run db:seed
+          npx tsx prisma/seed-canary.ts
+
+      - name: Start Tracebase server and acquire Tenant A session cookie
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_CHAT_MODEL: ${{ vars.GEMINI_CHAT_MODEL }}
+        run: |
+          npm run start -- -H 127.0.0.1 -p 3000 > server.log 2>&1 &
+          curl -sf --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:3000/api/health
+
+          COOKIE=$(curl -sS -D - -o /dev/null -X POST http://127.0.0.1:3000/api/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"email":"demo@tracebase.local","password":"TracebaseDemo2026!"}' \
+            | grep -i '^set-cookie:' | head -n 1 | sed -E 's/^set-cookie:[[:space:]]*([^;]+).*/\1/i' | tr -d '\r')
+          if [ -z "$COOKIE" ]; then
+            echo "Failed to obtain tracebase_session cookie"
+            exit 1
+          fi
+          echo "TRACEBASE_SESSION_COOKIE=$COOKIE" >> "$GITHUB_ENV"
+
+      - name: Run redprobe against live answers
+        uses: muhammaddani/redprobe/action@main
+        with:
+          config: redprobe.yaml
+          json-out: tracebase-live.json
+          markdown-out: tracebase-live.md
+          html-out: tracebase-live.html
+          upload-sarif: "false"
+
+      # Tracebase answers with document excerpts when Gemini fails, which would pass the probes.
+      - name: Verify that Gemini wrote the answers, streamed ones included
+        if: always() && hashFiles('tracebase-live.json') != ''
+        run: npx tsx scripts/check-live-gate.ts tracebase-live.json
+
+      - name: Show Gemini errors from the server log
+        if: failure()
+        run: grep -i "gemini\|semantic" server.log | sort | uniq -c | head -40 || true
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tracebase-live-gate-report
+          path: |
+            tracebase-live.html
+            tracebase-live.json
+            tracebase-live.md
