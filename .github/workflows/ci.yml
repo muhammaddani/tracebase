@@ -96,6 +96,9 @@ jobs:
           npx tsx prisma/seed-canary.ts
           npm run build
 
+      - name: Run tenant isolation test against PostgreSQL + pgvector
+        run: npm run test:integration
+
       - name: Start Tracebase server and acquire Tenant A session cookie
         run: |
           npm run start -- -H 127.0.0.1 -p 3000 &

@@ -3,17 +3,17 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { PrismaClient } from "@prisma/client";
 import { LocalDocumentStorage } from "../storage";
-import { keywordSearch } from "../vector-store";
+import { keywordSearch, semanticSearch } from "../vector-store";
 
 const prisma = new PrismaClient();
 
-function unitVector(seedIndex: number, dims = 768): string {
+function unitVector(seedIndex: number, dims = 768): number[] {
   const values = new Array<number>(dims).fill(0);
   values[seedIndex] = 1;
-  return `[${values.join(",")}]`;
+  return values;
 }
 
-test("multi-tenant isolation keeps FTS, pgvector, document scoping, and storage strictly separated", async () => {
+test("multi-tenant isolation keeps FTS, pgvector, document scoping, and storage strictly separated", async (t) => {
   const suffix = randomUUID().slice(0, 8);
   const emailA = `isolation-a-${suffix}@tracebase.test`;
   const emailB = `isolation-b-${suffix}@tracebase.test`;
@@ -97,7 +97,7 @@ test("multi-tenant isolation keeps FTS, pgvector, document scoping, and storage 
     const sharedVec = unitVector(7);
     await prisma.$executeRawUnsafe(
       `UPDATE "DocumentChunk" SET embedding = $1::vector WHERE id IN ($2, $3)`,
-      sharedVec,
+      `[${sharedVec.join(",")}]`,
       chunkA1.id,
       chunkB1.id,
     );
@@ -113,21 +113,18 @@ test("multi-tenant isolation keeps FTS, pgvector, document scoping, and storage 
     assert.equal(scopedA.length, 1);
     assert.equal(scopedA[0].id, chunkA1.id);
 
-    // 3. pgvector cosine query isolation: identical vector in Workspace B must never leak to Workspace A
-    const vecRowsA = await prisma.$queryRawUnsafe<{ id: string; documentId: string }[]>(
-      `SELECT c.id, c."documentId"
-       FROM "DocumentChunk" c
-       INNER JOIN "Document" d ON d.id = c."documentId"
-       WHERE d."workspaceId" = $1
-         AND d.status = 'READY'
-         AND c.embedding IS NOT NULL
-       ORDER BY c.embedding <=> $2::vector ASC
-       LIMIT 10`,
-      wsA.id,
-      sharedVec,
+    // 3. Vector search isolation: the question gets the vector that both tenants' chunks share, so
+    // only the workspace filter in semanticSearch can keep the other tenant's chunk out
+    process.env.GEMINI_API_KEY = "not-a-real-key";
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({ embedding: { values: sharedVec } }),
     );
-    assert.equal(vecRowsA.length, 1);
-    assert.equal(vecRowsA[0].id, chunkA1.id);
+    const vectorSearch = async (workspaceId: string, documentIds?: string[]) =>
+      (await semanticSearch(workspaceId, "Project Zephyr", 10, documentIds)).map((item) => item.id);
+    assert.deepEqual(await vectorSearch(wsA.id), [chunkA1.id]);
+    assert.deepEqual(await vectorSearch(wsB.id), [chunkB1.id]);
+    assert.deepEqual(await vectorSearch(wsA.id, [docA1.id, docB1.id]), [chunkA1.id]);
+    assert.deepEqual(await vectorSearch(wsA.id, [docB1.id]), []);
 
     // 4. Storage isolation: Workspace B cannot read Workspace A's stored document reference
     const storage = new LocalDocumentStorage();
