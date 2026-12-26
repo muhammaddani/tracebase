@@ -1,4 +1,9 @@
-import { createStreamSanitizer, escapeXmlTagContent, sanitizeGroundedOutput } from "@/lib/ai-guardrails";
+import {
+  createStreamSanitizer,
+  escapeXmlTagContent,
+  sanitizeGroundedOutput,
+  sanitizePromptTitle,
+} from "@/lib/ai-guardrails";
 
 const apiKey = () => process.env.GEMINI_API_KEY?.trim();
 const chatModel = () => process.env.GEMINI_CHAT_MODEL?.trim() || "gemini-3.5-flash-lite";
@@ -129,7 +134,7 @@ export function buildGroundedPayload(
     .map((item, index) => {
       const pageLabel = item.page ? ` · p. ${item.page}` : "";
       const safeContent = escapeXmlTagContent(item.content);
-      return `[${index + 1}] ${item.title}${pageLabel}\n${safeContent}`;
+      return `[${index + 1}] ${sanitizePromptTitle(item.title)}${pageLabel}\n${safeContent}`;
     })
     .join("\n\n");
 

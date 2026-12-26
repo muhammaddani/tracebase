@@ -33,6 +33,15 @@ export function escapeXmlTagContent(value: string): string {
 }
 
 /**
+ * Keep an untrusted document title on one visible line, so it cannot imitate another source or
+ * carry hidden text. Invisible characters go first, because they could split a tag name.
+ */
+export function sanitizePromptTitle(value: string): string {
+  const visible = value.replace(/\p{Cf}/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+  return escapeXmlTagContent(visible);
+}
+
+/**
  * Sanitize final assistant output by stripping external Markdown tracking images
  * and redacting high-risk secret patterns before rendering or persistence.
  */
