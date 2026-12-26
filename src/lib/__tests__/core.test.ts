@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import dns from "node:dns";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo, LookupFunction } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { createStreamSanitizer, escapeXmlTagContent, sanitizeGroundedOutput } from "../ai-guardrails";
 import { validateSessionSecret } from "../auth";
@@ -32,7 +35,9 @@ import {
 import { LocalDocumentStorage } from "../storage";
 import {
   extractTextFromHtml,
+  fetchPublicUrlContent,
   isPrivateOrReservedIp,
+  lookupPublicAddress,
   validateExternalUrlSyntax,
 } from "../url-import";
 import { chatSchema, inviteMemberSchema, registerSchema, workspaceSlug } from "../validation";
@@ -327,6 +332,143 @@ test("URL importer blocks SSRF private addresses and cleans HTML pages", () => {
   assert.equal(parsed.title, "API Guide");
   assert.match(parsed.text, /Use Bearer tokens & TLS\./);
   assert.doesNotMatch(parsed.text, /alert\(1\)|Menu|color:red/);
+});
+
+test("only public IPv6 addresses are allowed, whatever IPv4 address they embed", () => {
+  for (const ip of [
+    "::",
+    "::ffff:127.0.0.1",
+    "::ffff:7f00:1", // The form that URL parsing turns ::ffff:127.0.0.1 into
+    "::7f00:1",
+    "64:ff9b::7f00:1",
+    "2002:7f00:1::",
+    "2001:0:4136:e378::1",
+    "fc00::1",
+    "fe80::1%eth0",
+    "fec0::1",
+    "ff02::1",
+  ]) {
+    assert.equal(isPrivateOrReservedIp(ip), true, ip);
+  }
+  assert.equal(isPrivateOrReservedIp("2606:4700:4700::1111"), false);
+  assert.equal(isPrivateOrReservedIp("2001:4860:4860::8888"), false);
+
+  assert.throws(() => validateExternalUrlSyntax("http://[::ffff:127.0.0.1]:3000/"));
+  assert.throws(() => validateExternalUrlSyntax("http://[::ffff:169.254.169.254]/latest/meta-data"));
+});
+
+/** Starts a local server and counts the requests that reach it. */
+async function startLocalServer(t: TestContext, handler: http.RequestListener) {
+  const requests: string[] = [];
+  const server = http.createServer((request, response) => {
+    requests.push(request.url ?? "");
+    handler(request, response);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return { port: (server.address() as AddressInfo).port, requests };
+}
+
+const resolveTo =
+  (address: string): LookupFunction =>
+  (_hostname, options, callback) =>
+    options.all ? callback(null, [{ address, family: 4 }]) : callback(null, address, 4);
+
+test("URL importer never connects to an internal address after a DNS change", async (t) => {
+  const { port, requests } = await startLocalServer(t, (_request, response) => {
+    response.setHeader("Content-Type", "text/plain");
+    response.end("internal secret");
+  });
+  // A rebinding server: public for a check made up front, internal for the connection itself.
+  t.mock.method(dns.promises, "lookup", async () => [{ address: "93.184.216.34", family: 4 }]);
+  t.mock.method(dns, "lookup", resolveTo("127.0.0.1"));
+
+  await assert.rejects(
+    fetchPublicUrlContent(`http://rebind.example:${port}/`),
+    /private or reserved network address/,
+  );
+  assert.deepEqual(requests, []);
+});
+
+test("URL importer connects only to the addresses that it checked", async (t) => {
+  const answers = [
+    [
+      { address: "93.184.216.34", family: 4 },
+      { address: "2606:4700::1111", family: 6 },
+    ],
+    [
+      { address: "93.184.216.34", family: 4 },
+      { address: "10.0.0.5", family: 4 },
+    ],
+    [],
+  ];
+  let calls = 0;
+  t.mock.method(dns, "lookup", (_host: string, _options: unknown, callback: LookupCallback) =>
+    callback(null, answers[calls++]),
+  );
+  const resolve = () =>
+    new Promise((done, fail) =>
+      lookupPublicAddress("site.example", { all: true }, (error, records) =>
+        error ? fail(error) : done(records),
+      ),
+    );
+
+  assert.deepEqual(await resolve(), answers[0]);
+  await assert.rejects(resolve(), /private or reserved/, "one internal address is enough");
+  await assert.rejects(resolve(), /private or reserved/, "no address at all");
+  assert.equal(calls, 3);
+});
+
+type LookupCallback = (error: Error | null, records: dns.LookupAddress[]) => void;
+
+test("URL importer follows redirects, checks each one, and limits the page size", async (t) => {
+  const pages: Record<string, http.RequestListener> = {
+    "/page": (request, response) => {
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
+      response.end(`<title>Guide</title><p>Host: ${request.headers.host}</p>`);
+    },
+    "/moved": (_request, response) => response.writeHead(302, { Location: "/page" }).end(),
+    "/internal": (_request, response) =>
+      response.writeHead(302, { Location: "http://169.254.169.254/latest" }).end(),
+    "/loop": (_request, response) => response.writeHead(302, { Location: "/loop" }).end(),
+    "/missing": (_request, response) => response.writeHead(404).end(),
+    "/image": (_request, response) => response.writeHead(200, { "Content-Type": "image/png" }).end(),
+    "/large": (_request, response) => {
+      response.writeHead(200, { "Content-Type": "text/plain" }); // Chunked, so no length up front
+      const send = () => {
+        while (!response.destroyed && response.write("x".repeat(64 * 1024)));
+      };
+      response.on("drain", send);
+      send();
+    },
+    "/dropped": (_request, response) => {
+      response.writeHead(200, { "Content-Type": "text/plain", "Content-Length": "100" });
+      response.write("partial", () => response.destroy());
+    },
+  };
+  const { port, requests } = await startLocalServer(t, (request, response) =>
+    pages[request.url ?? ""](request, response),
+  );
+  const load = (path: string) =>
+    fetchPublicUrlContent(`http://site.example:${port}${path}`, resolveTo("127.0.0.1"));
+
+  assert.deepEqual(await load("/moved"), {
+    finalUrl: `http://site.example:${port}/page`,
+    title: "Guide.md",
+    text: `Guide Host: site.example:${port}`,
+  });
+  await assert.rejects(load("/internal"), /Private or reserved IP/);
+  await assert.rejects(load("/missing"), /HTTP 404/);
+  await assert.rejects(load("/image"), /must return an HTML/);
+  await assert.rejects(load("/large"), /2 MB import size limit/);
+  await assert.rejects(load("/dropped"), /Could not reach the target URL/);
+
+  requests.length = 0;
+  await assert.rejects(load("/loop"), /Too many redirects/);
+  assert.equal(requests.length, 4);
 });
 
 test("invite token hashing and safe redirect sanitization prevent open redirects", () => {

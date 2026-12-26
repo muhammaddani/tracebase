@@ -1,14 +1,23 @@
-import { lookup } from "node:dns/promises";
+import dns from "node:dns";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const FETCH_TIMEOUT_MS = 12_000;
 
+// Only 2000::/3 is public IPv6. That leaves out loopback, private and link-local addresses, and
+// the forms that embed an IPv4 address, such as ::ffff:127.0.0.1.
+const GLOBAL_IPV6 = new net.BlockList();
+GLOBAL_IPV6.addSubnet("2000::", 3, "ipv6");
+const SPECIAL_IPV6 = new net.BlockList();
+SPECIAL_IPV6.addSubnet("2001::", 23, "ipv6"); // Protocol assignments, including Teredo
+SPECIAL_IPV6.addSubnet("2001:db8::", 32, "ipv6"); // Documentation
+SPECIAL_IPV6.addSubnet("2002::", 16, "ipv6"); // 6to4, which embeds an IPv4 address
+
 export function isPrivateOrReservedIp(ip: string): boolean {
-  const normalized = ip.toLowerCase().trim();
-  const mappedV4 = normalized.startsWith("::ffff:") ? normalized.slice(7) : null;
-  const target = mappedV4 && net.isIPv4(mappedV4) ? mappedV4 : normalized;
+  const target = ip.toLowerCase().trim();
 
   if (net.isIPv4(target)) {
     const parts = target.split(".").map(Number);
@@ -26,18 +35,7 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   }
 
   if (net.isIPv6(target)) {
-    if (target === "::" || target === "::1") return true;
-    if (target.startsWith("fc") || target.startsWith("fd")) return true; // Unique local
-    if (
-      target.startsWith("fe8") ||
-      target.startsWith("fe9") ||
-      target.startsWith("fea") ||
-      target.startsWith("feb")
-    ) {
-      return true; // Link-local
-    }
-    if (target.startsWith("ff")) return true; // Multicast
-    return false;
+    return !GLOBAL_IPV6.check(target, "ipv6") || SPECIAL_IPV6.check(target, "ipv6");
   }
 
   return true;
@@ -77,23 +75,56 @@ export function validateExternalUrlSyntax(rawUrl: string): URL {
   return parsed;
 }
 
-async function assertResolvesToPublicIp(url: URL) {
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (net.isIP(host)) {
-    if (isPrivateOrReservedIp(host)) {
-      throw new Error("Private or reserved IP addresses are not allowed.");
+/**
+ * DNS lookup for outgoing connections that fails unless every address is public. The connection
+ * uses the addresses checked here, so a second DNS answer cannot swap in an internal one.
+ */
+export const lookupPublicAddress: net.LookupFunction = (hostname, options, callback) => {
+  dns.lookup(hostname, { ...options, all: true }, (error, records) => {
+    if (error) return callback(error, []);
+    if (!records.length || records.some((record) => isPrivateOrReservedIp(record.address))) {
+      return callback(
+        new Error("Target URL resolves to a private or reserved network address."),
+        [],
+      );
     }
-    return;
-  }
-  const records = await lookup(host, { all: true });
-  if (!records.length) {
-    throw new Error("Could not resolve target hostname.");
-  }
-  for (const record of records) {
-    if (isPrivateOrReservedIp(record.address)) {
-      throw new Error("Target URL resolves to a private or reserved network address.");
+    if (options.all) return callback(null, records);
+    callback(null, records[0].address, records[0].family);
+  });
+};
+
+function openUrl(url: URL, lookup: net.LookupFunction): Promise<http.IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const client = url.protocol === "https:" ? https : http;
+    const request = client.get(
+      url,
+      {
+        agent: false, // Never reuse a connection that was opened without this lookup.
+        lookup,
+        headers: {
+          "User-Agent": "TracebaseKnowledgeBot/1.0 (+https://github.com/muhammaddani/tracebase)",
+          Accept: "text/html, text/plain, text/markdown;q=0.9",
+          "Accept-Encoding": "identity",
+        },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+      resolve,
+    );
+    request.on("error", reject);
+  });
+}
+
+async function readBody(response: http.IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response) {
+    size += chunk.length;
+    if (size > MAX_IMPORT_BYTES) {
+      throw new Error("Target page exceeds the 2 MB import size limit.");
     }
+    chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
 }
 
 function decodeHtmlEntities(input: string) {
@@ -135,76 +166,80 @@ export function extractTextFromHtml(html: string): { title: string | null; text:
   return { title, text };
 }
 
-export async function fetchPublicUrlContent(rawUrl: string): Promise<{
-  finalUrl: string;
-  title: string;
-  text: string;
-}> {
-  let currentUrl = validateExternalUrlSyntax(rawUrl);
+type ImportedPage = { finalUrl: string; title: string; text: string };
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    await assertResolvesToPublicIp(currentUrl);
+/** Reads one response: either the page, or the URL that it redirects to. */
+async function readPage(
+  currentUrl: URL,
+  response: http.IncomingMessage,
+): Promise<ImportedPage | URL> {
+  const { statusCode: status = 0, headers } = response;
 
-    const response = await fetch(currentUrl.toString(), {
-      method: "GET",
-      redirect: "manual",
-      headers: {
-        "User-Agent": "TracebaseKnowledgeBot/1.0 (+https://github.com/muhammaddani/tracebase)",
-        Accept: "text/html, text/plain, text/markdown;q=0.9",
-      },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      if (!location || hop === MAX_REDIRECTS) {
-        throw new Error("Too many redirects while fetching URL.");
-      }
-      currentUrl = validateExternalUrlSyntax(new URL(location, currentUrl).toString());
-      continue;
+  if (status >= 300 && status < 400) {
+    if (!headers.location) {
+      throw new Error("Target URL returned a redirect without a destination.");
     }
+    return validateExternalUrlSyntax(new URL(headers.location, currentUrl).toString());
+  }
 
-    if (!response.ok) {
-      throw new Error(`Target URL returned HTTP ${response.status}.`);
-    }
+  if (status < 200 || status >= 300) {
+    throw new Error(`Target URL returned HTTP ${status}.`);
+  }
 
-    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-    const isHtml = contentType.includes("text/html") || contentType.includes("application/xhtml");
-    const isPlain = contentType.includes("text/plain") || contentType.includes("text/markdown");
-    if (!isHtml && !isPlain) {
-      throw new Error("URL must return an HTML, Markdown, or plain-text page.");
-    }
+  const contentType = (headers["content-type"] ?? "").toLowerCase();
+  const isHtml = contentType.includes("text/html") || contentType.includes("application/xhtml");
+  const isPlain = contentType.includes("text/plain") || contentType.includes("text/markdown");
+  if (!isHtml && !isPlain) {
+    throw new Error("URL must return an HTML, Markdown, or plain-text page.");
+  }
+  if ((headers["content-encoding"] ?? "identity").toLowerCase() !== "identity") {
+    throw new Error("Target URL returned a compressed page, which is not supported.");
+  }
 
-    const contentLength = Number(response.headers.get("content-length") ?? "0");
-    if (contentLength > MAX_IMPORT_BYTES) {
-      throw new Error("Target page exceeds the 2 MB import size limit.");
-    }
+  const body = (await readBody(response)).toString("utf8");
+  const fallbackTitle = `${currentUrl.hostname}${currentUrl.pathname === "/" ? "" : currentUrl.pathname}`
+    .replace(/[^\w.-]+/g, "-")
+    .slice(0, 120);
 
-    const rawBytes = Buffer.from(await response.arrayBuffer());
-    if (rawBytes.byteLength > MAX_IMPORT_BYTES) {
-      throw new Error("Target page exceeds the 2 MB import size limit.");
-    }
-
-    const body = rawBytes.toString("utf8");
-    const fallbackTitle = `${currentUrl.hostname}${currentUrl.pathname === "/" ? "" : currentUrl.pathname}`
-      .replace(/[^\w.-]+/g, "-")
-      .slice(0, 120);
-
-    if (isHtml) {
-      const { title, text } = extractTextFromHtml(body);
-      return {
-        finalUrl: currentUrl.toString(),
-        title: title ? `${title}.md` : `${fallbackTitle || "imported-page"}.md`,
-        text,
-      };
-    }
-
+  if (isHtml) {
+    const { title, text } = extractTextFromHtml(body);
     return {
       finalUrl: currentUrl.toString(),
-      title: `${fallbackTitle || "imported-page"}.txt`,
-      text: body.replace(/\u0000/g, "").trim(),
+      title: title ? `${title}.md` : `${fallbackTitle || "imported-page"}.md`,
+      text,
     };
   }
 
-  throw new Error("Could not fetch URL.");
+  return {
+    finalUrl: currentUrl.toString(),
+    title: `${fallbackTitle || "imported-page"}.txt`,
+    text: body.replace(/\u0000/g, "").trim(),
+  };
+}
+
+export async function fetchPublicUrlContent(
+  rawUrl: string,
+  lookup: net.LookupFunction = lookupPublicAddress,
+): Promise<ImportedPage> {
+  let currentUrl = validateExternalUrlSyntax(rawUrl);
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    let response: http.IncomingMessage | undefined;
+    try {
+      response = await openUrl(currentUrl, lookup);
+      const result = await readPage(currentUrl, response);
+      if (!(result instanceof URL)) return result;
+      currentUrl = result;
+    } catch (error) {
+      // Network and timeout errors carry a code; the errors thrown in this file do not.
+      if (error instanceof Error && "code" in error) {
+        throw new Error("Could not reach the target URL.", { cause: error });
+      }
+      throw error;
+    } finally {
+      response?.destroy();
+    }
+  }
+
+  throw new Error("Too many redirects while fetching URL.");
 }
