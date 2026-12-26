@@ -49,7 +49,7 @@ flowchart LR
 - **Sanitized Streaming**: Model output is redacted (credentials, private keys, external Markdown images) before each piece is sent, including secrets split across pieces. Responses report `generation: "model"` or `"excerpt"`, because answers fall back to document excerpts when Gemini fails.
 - **AI Security Gates ([`redprobe`](https://github.com/muhammaddani/redprobe))**: 33 OWASP LLM Top 10, multi-tenant isolation, and usefulness probes run against a live PostgreSQL + `pgvector` instance with two seeded tenants.
   - **Every push and pull request, without a model** (`ci.yml`): covers retrieval, tenant isolation, and the excerpt fallback, and publishes SARIF 2.1.0 alerts to GitHub Code Scanning.
-  - **Every push to the default branch, weekly, and on demand, with live Gemini** (`ai-live-gate.yml`): fails if Gemini did not write the answers. It is skipped until the repository has a `GEMINI_API_KEY` Actions secret. Set the `GEMINI_CHAT_MODEL` Actions variable to choose the model.
+  - **Every push to the default branch, weekly, and on demand, with live Gemini** (`ai-live-gate.yml`): fails if Gemini did not write the answers. It is skipped until the repository has a GitHub environment named `GEMINI_API_KEY` that holds a secret of the same name. Set the `GEMINI_CHAT_MODEL` Actions variable to choose the model.
 
 ---
 

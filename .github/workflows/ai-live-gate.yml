@@ -1,8 +1,8 @@
 name: AI Live Gate
 
 # Runs the redprobe security probes against answers written by Gemini. Needs the GEMINI_API_KEY
-# repository secret, and is skipped without it. It does not run on pull requests, so that the key is
-# never available to unreviewed code.
+# secret in the GitHub environment of the same name, and is skipped without it. It does not run on
+# pull requests, so that the key is never available to unreviewed code.
 on:
   push:
     branches: [master, main]
@@ -21,6 +21,7 @@ jobs:
   check-key:
     name: Check for a Gemini key
     runs-on: ubuntu-latest
+    environment: GEMINI_API_KEY
     outputs:
       available: ${{ steps.check.outputs.available }}
     steps:
@@ -39,6 +40,7 @@ jobs:
     needs: check-key
     if: needs.check-key.outputs.available == 'true'
     runs-on: ubuntu-latest
+    environment: GEMINI_API_KEY
     timeout-minutes: 25
 
     services:
